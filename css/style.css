@@ -578,6 +578,7 @@
       flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; padding: 2rem 3rem;
     }
     .display-player-box {
+      position: relative;
       background: #111; border: 4px solid #222; border-radius: 20px;
       display: flex; flex-direction: column; align-items: center; justify-content: center;
       transition: border-color 0.15s, background-color 0.15s;
@@ -594,6 +595,177 @@
     .fs-toggle-btn { position: absolute; bottom: 20px; right: 20px; opacity: 0.3; transition: opacity 0.2s; }
     .fs-toggle-btn:hover { opacity: 1; }
 
+    /* Bowling Alley Bust Animation (Spectator Screen) */
+    #btn-toggle-bust-anim {
+      font-size: 0.9rem;
+      font-weight: 600;
+      padding: 0.35rem 0.8rem;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    #btn-toggle-bust-anim.anim-disabled {
+      opacity: 0.55;
+      filter: grayscale(1);
+      background: #21262d;
+      color: var(--text-muted);
+    }
+
+    .bust-anim-stage {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 100;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      animation: bustStageFadeOut 0.6s ease-in 1.9s forwards;
+    }
+
+    .bust-statue {
+      width: 340px;
+      height: 340px;
+      object-fit: contain;
+      filter: drop-shadow(0 20px 32px rgba(0, 0, 0, 0.95));
+      transform-origin: center bottom;
+      animation: bustDropSlam 0.35s cubic-bezier(0.55, 0.055, 0.675, 0.19) forwards;
+      position: relative;
+      z-index: 3;
+    }
+
+    .bust-box-shake {
+      animation: bustBoxImpactRumble 0.4s ease-out;
+    }
+
+    .bust-dust-cluster {
+      position: absolute;
+      bottom: 25px;
+      width: 100%;
+      height: 40px;
+      pointer-events: none;
+      z-index: 2;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+
+    .bust-dust-puff {
+      position: absolute;
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(230, 220, 205, 0.9) 0%, rgba(180, 170, 155, 0.6) 45%, rgba(140, 130, 120, 0) 100%);
+      opacity: 0;
+      animation-duration: 0.9s;
+      animation-timing-function: cubic-bezier(0.2, 0.8, 0.3, 1);
+      animation-fill-mode: forwards;
+      animation-delay: 0.32s;
+    }
+
+    .bust-dust-puff.p1 { animation-name: puffBurstLeftFar; }
+    .bust-dust-puff.p2 { animation-name: puffBurstLeftMid; }
+    .bust-dust-puff.p3 { animation-name: puffBurstCenterHigh; }
+    .bust-dust-puff.p4 { animation-name: puffBurstRightMid; }
+    .bust-dust-puff.p5 { animation-name: puffBurstRightFar; }
+    .bust-dust-puff.p6 { animation-name: puffRollGroundLeft; }
+    .bust-dust-puff.p7 { animation-name: puffRollGroundRight; }
+
+    .bust-title-banner {
+      margin-top: -15px;
+      font-size: 5.6rem;
+      font-weight: 900;
+      letter-spacing: 4px;
+      text-transform: uppercase;
+      color: #ffd000;
+      text-shadow:
+        0 2px 0 #cc8800,
+        0 4px 0 #aa6600,
+        0 6px 0 #884400,
+        0 8px 0 #552200,
+        0 12px 16px rgba(0, 0, 0, 0.9),
+        -2px -2px 0 #000,
+        2px -2px 0 #000,
+        -2px 2px 0 #000,
+        2px 2px 0 #000;
+      position: relative;
+      z-index: 4;
+      opacity: 0;
+      animation: bustBannerPop 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275) 0.34s forwards;
+    }
+
+    @keyframes bustDropSlam {
+      0% {
+        transform: translateY(-130vh) scale(1.15) rotate(-12deg);
+        opacity: 0.9;
+      }
+      85% {
+        transform: translateY(58px) scale(0.92, 1.08) rotate(2deg);
+        opacity: 1;
+      }
+      100% {
+        transform: translateY(45px) scale(1.06, 0.94) rotate(0deg);
+        opacity: 1;
+      }
+    }
+
+    @keyframes bustBoxImpactRumble {
+      0% { transform: translate3d(0, 0, 0); }
+      15% { transform: translate3d(-12px, 8px, 0) rotate(-1.5deg); }
+      30% { transform: translate3d(12px, -8px, 0) rotate(1.5deg); }
+      45% { transform: translate3d(-8px, 6px, 0) rotate(-1deg); }
+      60% { transform: translate3d(6px, -4px, 0) rotate(0.5deg); }
+      75% { transform: translate3d(-3px, 2px, 0) rotate(-0.5deg); }
+      100% { transform: translate3d(0, 0, 0) rotate(0); }
+    }
+
+    @keyframes bustBannerPop {
+      0% { opacity: 0; transform: translateY(45px) scale(0.2) rotate(-8deg); }
+      70% { opacity: 1; transform: translateY(45px) scale(1.2) rotate(2deg); }
+      100% { opacity: 1; transform: translateY(45px) scale(1) rotate(0deg); }
+    }
+
+    @keyframes bustStageFadeOut {
+      0% { opacity: 1; transform: scale(1); }
+      100% { opacity: 0; transform: scale(0.96); }
+    }
+
+    @keyframes puffBurstLeftFar {
+      0% { opacity: 0; transform: translate(0, 0) scale(0.5); }
+      20% { opacity: 0.85; }
+      100% { opacity: 0; transform: translate(-140px, -55px) scale(3.5); }
+    }
+    @keyframes puffBurstLeftMid {
+      0% { opacity: 0; transform: translate(0, 0) scale(0.6); }
+      20% { opacity: 0.9; }
+      100% { opacity: 0; transform: translate(-80px, -75px) scale(4); }
+    }
+    @keyframes puffBurstCenterHigh {
+      0% { opacity: 0; transform: translate(0, 0) scale(0.8); }
+      20% { opacity: 0.8; }
+      100% { opacity: 0; transform: translate(0, -110px) scale(4.8); }
+    }
+    @keyframes puffBurstRightMid {
+      0% { opacity: 0; transform: translate(0, 0) scale(0.6); }
+      20% { opacity: 0.9; }
+      100% { opacity: 0; transform: translate(80px, -75px) scale(4); }
+    }
+    @keyframes puffBurstRightFar {
+      0% { opacity: 0; transform: translate(0, 0) scale(0.5); }
+      20% { opacity: 0.85; }
+      100% { opacity: 0; transform: translate(140px, -55px) scale(3.5); }
+    }
+    @keyframes puffRollGroundLeft {
+      0% { opacity: 0; transform: translate(0, 0) scale(0.6); }
+      15% { opacity: 0.75; }
+      100% { opacity: 0; transform: translate(-160px, -15px) scale(3.2); }
+    }
+    @keyframes puffRollGroundRight {
+      0% { opacity: 0; transform: translate(0, 0) scale(0.6); }
+      15% { opacity: 0.75; }
+      100% { opacity: 0; transform: translate(160px, -15px) scale(3.2); }
+    }
+
     @media (max-width: 768px) {
       .scoreboard-grid { grid-template-columns: 1fr; }
       .score-display { font-size: 3.5rem; }
@@ -601,6 +773,8 @@
       .display-main { grid-template-columns: 1fr; padding: 1rem; }
       .display-score { font-size: 6rem; }
       .display-name { font-size: 2rem; }
+      .bust-statue { width: 220px; height: 220px; }
+      .bust-title-banner { font-size: 3.8rem; }
     }
 
     /* Connect Phone Modal */
@@ -964,4 +1138,224 @@
       width: 100%;
       max-width: 360px;
     }
+
+    /* Dual QR Modal Switcher */
+    .qr-modal-tabs {
+      display: flex;
+      gap: 0.5rem;
+      margin-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.5rem;
+    }
+    .qr-modal-tab {
+      flex: 1;
+      padding: 0.55rem 0.75rem;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text-muted);
+      font-weight: 700;
+      font-size: 0.9rem;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .qr-modal-tab.active {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+    .qr-badge-https {
+      background: rgba(88, 166, 255, 0.15);
+      border: 1px solid var(--accent-blue);
+      color: #58a6ff;
+      border-radius: 4px;
+      padding: 2px 6px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      margin-left: 4px;
+    }
+
+    /* Mobile Dartboard Camera Screen (?screen=camera) */
+    #camera-screen {
+      display: none;
+      background: #000;
+      color: #fff;
+      min-height: 100vh;
+      min-height: 100dvh;
+      width: 100%;
+      max-width: 600px;
+      margin: 0 auto;
+      flex-direction: column;
+      user-select: none;
+      touch-action: manipulation;
+      position: relative;
+    }
+
+    .cam-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.6rem 0.8rem;
+      background: rgba(13, 17, 23, 0.9);
+      border-bottom: 1px solid var(--border);
+      z-index: 10;
+    }
+    .cam-badge {
+      font-size: 0.82rem;
+      font-weight: 700;
+      padding: 0.3rem 0.7rem;
+      border-radius: 20px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: #fff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .cam-badge-ready { background: rgba(35, 134, 54, 0.2); border-color: #238636; color: #3fb950; }
+    .cam-badge-motion { background: rgba(227, 179, 65, 0.25); border-color: #e3b341; color: #e3b341; }
+    .cam-badge-settling { background: rgba(88, 166, 255, 0.25); border-color: #58a6ff; color: #58a6ff; }
+    .cam-badge-capture { background: rgba(35, 134, 54, 0.4); border-color: #3fb950; color: #fff; }
+    .cam-badge-retrieval { background: rgba(218, 54, 51, 0.25); border-color: #da3633; color: #f85149; }
+    .cam-badge-error { background: rgba(218, 54, 51, 0.35); border-color: #da3633; color: #fff; }
+
+    .cam-view-wrap {
+      flex: 1;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #000;
+      overflow: hidden;
+    }
+    #cam-video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .cam-overlay-guide {
+      position: absolute;
+      width: 220px;
+      height: 220px;
+      border: 2px dashed rgba(227, 179, 65, 0.4);
+      border-radius: 50%;
+      pointer-events: none;
+      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.2);
+    }
+    .cam-overlay-crosshair {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 16px;
+      height: 16px;
+      border: 2px solid rgba(227, 179, 65, 0.7);
+      border-radius: 50%;
+      pointer-events: none;
+    }
+
+    /* Motion meter gauge */
+    .cam-motion-bar-wrap {
+      height: 6px;
+      background: #21262d;
+      width: 100%;
+      position: relative;
+    }
+    .cam-motion-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent-blue);
+      transition: width 0.05s linear;
+    }
+
+    /* 3 Dart Slots row */
+    .cam-slots-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 0.5rem;
+      padding: 0.6rem 0.8rem;
+      background: rgba(13, 17, 23, 0.95);
+      border-top: 1px solid var(--border);
+    }
+    .cam-slot {
+      background: var(--bg-card);
+      border: 2px solid var(--border);
+      border-radius: 8px;
+      height: 72px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      overflow: hidden;
+    }
+    .cam-slot.next-target {
+      border-color: var(--accent-gold);
+      box-shadow: 0 0 8px rgba(227, 179, 65, 0.3);
+    }
+    .cam-slot-label {
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: var(--text-muted);
+    }
+    .cam-slot-img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: none;
+    }
+    .cam-slot-del {
+      position: absolute;
+      top: 2px;
+      right: 2px;
+      background: rgba(0, 0, 0, 0.7);
+      color: #fff;
+      border: none;
+      border-radius: 50%;
+      width: 20px;
+      height: 20px;
+      font-size: 11px;
+      cursor: pointer;
+      display: none;
+      z-index: 5;
+    }
+
+    .cam-controls-row {
+      display: flex;
+      gap: 0.5rem;
+      padding: 0.6rem 0.8rem 0.8rem;
+      background: rgba(13, 17, 23, 0.95);
+      border-top: 1px solid var(--border);
+    }
+
+    .cam-settings-drawer {
+      background: var(--bg-card);
+      border-top: 1px solid var(--border);
+      padding: 0.8rem 1rem;
+      font-size: 0.85rem;
+    }
+    .cam-setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 0.5rem;
+      gap: 0.5rem;
+    }
+    .cam-setting-row label {
+      flex: 1;
+      margin: 0;
+      color: var(--text-muted);
+    }
+    .cam-setting-row input[type="range"] {
+      flex: 1;
+    }
+    .cam-setting-row span {
+      width: 50px;
+      text-align: right;
+      font-family: monospace;
+      font-weight: 700;
+    }
+
 

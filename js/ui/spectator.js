@@ -10,14 +10,96 @@ App.initSpectator = function() {
   const waiting = document.getElementById("waiting-screen");
   const board = document.getElementById("spectator-scoreboard-main");
 
+  const animToggleBtn = document.getElementById("btn-toggle-bust-anim");
+  let bustAnimEnabled = localStorage.getItem("darts_bust_anim_enabled") !== "false";
+
+  const updateAnimToggleUI = () => {
+    if (!animToggleBtn) return;
+    if (bustAnimEnabled) {
+      animToggleBtn.textContent = "🎬 Animation: ON";
+      animToggleBtn.classList.remove("anim-disabled");
+    } else {
+      animToggleBtn.textContent = "🎬 Animation: OFF";
+      animToggleBtn.classList.add("anim-disabled");
+    }
+  };
+  updateAnimToggleUI();
+
+  if (animToggleBtn) {
+    animToggleBtn.addEventListener("click", () => {
+      bustAnimEnabled = !bustAnimEnabled;
+      localStorage.setItem("darts_bust_anim_enabled", bustAnimEnabled ? "true" : "false");
+      updateAnimToggleUI();
+    });
+  }
+
+  const triggerBustAnimation = (playerIndex) => {
+    if (!bustAnimEnabled) return;
+    const boxId = playerIndex === 1 ? "sp-p2-box" : "sp-p1-box";
+    const box = document.getElementById(boxId);
+    if (!box) return;
+
+    const oldStage = box.querySelector(".bust-anim-stage");
+    if (oldStage) oldStage.remove();
+    box.classList.remove("bust-box-shake");
+
+    const stage = document.createElement("div");
+    stage.className = "bust-anim-stage";
+
+    const dustCluster = document.createElement("div");
+    dustCluster.className = "bust-dust-cluster";
+    ["p1", "p2", "p3", "p4", "p5", "p6", "p7"].forEach(pClass => {
+      const puff = document.createElement("div");
+      puff.className = `bust-dust-puff ${pClass}`;
+      dustCluster.appendChild(puff);
+    });
+
+    const img = document.createElement("img");
+    img.src = "bust.png";
+    img.alt = "Bust Statue";
+    img.className = "bust-statue";
+
+    const banner = document.createElement("div");
+    banner.className = "bust-title-banner";
+    banner.textContent = "BUST!";
+
+    stage.appendChild(dustCluster);
+    stage.appendChild(img);
+    stage.appendChild(banner);
+    box.appendChild(stage);
+
+    setTimeout(() => {
+      box.classList.add("bust-box-shake");
+      setTimeout(() => box.classList.remove("bust-box-shake"), 450);
+    }, 340);
+
+    setTimeout(() => {
+      if (stage && stage.parentNode) stage.remove();
+    }, 2500);
+  };
+  App.triggerBustAnimation = triggerBustAnimation;
+
+  let lastSeenVisitKey = null;
+
   sync.onState((state) => {
     if (!state || !state.id || state.active === false) {
       waiting.style.display = "flex";
       board.style.display = "none";
+      lastSeenVisitKey = null;
       return;
     }
     waiting.style.display = "none";
     board.style.display = "grid";
+
+    const currentVisitKey = state.lastVisit ? (state.lastVisit.id || `${state.id}_${state.historyLength || 0}`) : null;
+    if (lastSeenVisitKey === null) {
+      lastSeenVisitKey = currentVisitKey;
+    } else if (currentVisitKey && currentVisitKey !== lastSeenVisitKey) {
+      lastSeenVisitKey = currentVisitKey;
+      if (state.lastVisit && state.lastVisit.bust) {
+        triggerBustAnimation(state.lastVisit.playerIndex);
+      }
+    }
 
     document.getElementById("sp-p1-name").textContent = state.player1;
     document.getElementById("sp-p2-name").textContent = state.player2;

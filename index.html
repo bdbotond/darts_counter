@@ -149,6 +149,7 @@
             <span class="btn btn-secondary btn-sm" id="match-info-badge">501 Double Out</span>
             <span class="btn btn-secondary btn-sm" id="scorer-round-badge" style="color: var(--accent-gold);">Round 1</span>
             <span id="tournament-context-badge" class="btn btn-gold btn-sm" style="display: none;">Group Match</span>
+            <span class="btn btn-secondary btn-sm" id="scorer-camera-badge" title="Live camera phone capture status">📷 Cam: 0/3</span>
           </div>
           <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
             <button class="btn btn-primary btn-sm" id="btn-open-connect-phone">📱 Connect Phone</button>
@@ -322,6 +323,14 @@
               <label for="tourney-advance-count">Players advancing per group to Tree</label>
               <input type="number" id="tourney-advance-count" class="form-control" value="2" min="1" max="4">
             </div>
+            <div class="form-group">
+              <label for="tourney-knockout-strategy">Knockout Matching Strategy</label>
+              <select id="tourney-knockout-strategy" class="form-control">
+                <option value="crossover" selected>Crossover (A1 vs B2, B1 vs A2 - Opposite Halves)</option>
+                <option value="seeded">Seeded by Group Record (Best 1st vs Worst 2nd)</option>
+                <option value="random">Random Draw (Group Winners vs Runners-up)</option>
+              </select>
+            </div>
           </div>
 
           <div id="tourney-knockout-config" style="display: none; margin-bottom: 1rem;">
@@ -411,6 +420,7 @@
             </div>
             <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
               <button class="btn btn-gold" id="btn-view-mid-stats">📊 Mid-Tournament Stats</button>
+              <button class="btn btn-secondary" id="btn-edit-tourney-players">✏️ Edit Players</button>
               <button class="btn btn-secondary" id="btn-export-csv">📥 Export CSV</button>
               <button class="btn btn-danger btn-sm" id="btn-new-tournament">Reset Tournament</button>
             </div>
@@ -420,7 +430,17 @@
         <div id="tourney-groups-container"></div>
 
         <div id="tourney-advance-box" style="text-align: center; margin: 1.5rem 0; display: none;">
-          <button class="btn btn-gold btn-lg" id="btn-advance-to-knockout">🚀 Advance Qualifiers to Knockout Bracket</button>
+          <div style="display: inline-flex; align-items: center; gap: 0.75rem; margin-bottom: 0.75rem; flex-wrap: wrap; justify-content: center;">
+            <label for="tourney-advance-strategy" style="font-weight: 600; margin: 0;">Matching Strategy:</label>
+            <select id="tourney-advance-strategy" class="form-control" style="width: auto; min-width: 280px; display: inline-block;">
+              <option value="crossover" selected>🔀 Crossover (A1 vs B2, B1 vs A2 - Opposite Halves)</option>
+              <option value="seeded">🏅 Seeded by Group Record (Best 1st vs Worst 2nd)</option>
+              <option value="random">🎲 Random Draw (Group Winners vs Runners-up)</option>
+            </select>
+          </div>
+          <div>
+            <button class="btn btn-gold btn-lg" id="btn-advance-to-knockout">🚀 Advance Qualifiers to Knockout Bracket</button>
+          </div>
         </div>
 
         <div id="tourney-bracket-container" class="card" style="display: none;">
@@ -452,7 +472,8 @@
         </svg>
         <h1 class="app-title" style="font-size: 1.8rem;">Darts Scoreboard Live</h1>
       </div>
-      <div class="header-right">
+      <div class="header-right" style="display: flex; gap: 0.75rem; align-items: center;">
+        <button class="btn btn-secondary btn-sm" id="btn-toggle-bust-anim" title="Toggle Bowling Bust Animation">🎬 Animation: ON</button>
         <a href="https://buymeacoffee.com/bdbotond" target="_blank" rel="noopener noreferrer" class="bmac-link">☕ Buy Me a Coffee</a>
       </div>
     </header>
@@ -532,7 +553,10 @@
 
       <div class="rem-turn-bar">
         <span id="rem-turn-indicator" class="rem-turn-indicator">Player 1's Turn</span>
-        <button class="btn btn-secondary btn-sm" id="rem-btn-undo">↩ Undo</button>
+        <div style="display: flex; gap: 0.5rem; align-items: center;">
+          <span id="rem-camera-badge" class="btn btn-secondary btn-sm" style="font-size: 0.8rem; padding: 2px 8px;" title="Live Camera phone capture status">📷 Cam: 0/3</span>
+          <button class="btn btn-secondary btn-sm" id="rem-btn-undo">↩ Undo</button>
+        </div>
       </div>
 
       <!-- Mode selector tabs -->
@@ -674,6 +698,85 @@
     </div>
   </div>
 
+  <!-- ==================== MOBILE DARTBOARD CAMERA SCREEN ==================== -->
+  <div id="camera-screen" style="display: none;">
+    <!-- Topbar -->
+    <div class="cam-topbar">
+      <div style="display: flex; gap: 0.5rem; align-items: center; overflow: hidden;">
+        <span id="cam-status-badge" class="cam-badge cam-badge-ready">🟢 Connecting...</span>
+        <span id="cam-visit-key-badge" style="font-size: 0.75rem; color: var(--text-muted); font-family: monospace;">Match - L1 V1</span>
+      </div>
+      <button class="btn btn-secondary btn-sm" id="cam-btn-settings" style="font-size: 0.8rem; padding: 0.25rem 0.6rem;">⚙️ Tuning</button>
+    </div>
+
+    <!-- Motion Meter Bar -->
+    <div class="cam-motion-bar-wrap" title="Live motion ratio">
+      <div id="cam-motion-meter-fill" class="cam-motion-bar-fill"></div>
+    </div>
+    <div style="display: flex; justify-content: space-between; padding: 2px 8px; font-size: 0.7rem; color: var(--text-muted); background: #161b22;">
+      <span>Motion: <strong id="cam-motion-meter-text" style="color: #fff;">0.00%</strong></span>
+      <span>Ignored if &gt;10% (retrieval)</span>
+    </div>
+
+    <!-- Offline Fallback Banner -->
+    <div id="cam-fallback-notice" style="display: none; background: rgba(218, 54, 51, 0.2); border: 1px solid #da3633; padding: 6px 10px; font-size: 0.8rem; text-align: center;">
+      <span>💾 Photos saved locally on phone (Wi-Fi dropped).</span>
+      <button class="btn btn-primary btn-sm" id="cam-btn-retry-fallbacks" style="padding: 2px 8px; margin-left: 6px; font-size: 0.75rem;">Retry Upload</button>
+    </div>
+
+    <!-- Video Feed with Guide -->
+    <div class="cam-view-wrap">
+      <video id="cam-video" playsinline autoplay muted></video>
+      <div class="cam-overlay-guide"></div>
+      <div class="cam-overlay-crosshair"></div>
+    </div>
+
+    <!-- 3 Dart Slot Thumbnails -->
+    <div class="cam-slots-row">
+      <div class="cam-slot next-target" id="cam-slot-1">
+        <span class="cam-slot-label">Dart 1</span>
+        <img id="cam-thumb-1" class="cam-slot-img" alt="Dart 1">
+        <button class="cam-slot-del" id="cam-del-1" title="Discard Dart 1">✕</button>
+      </div>
+      <div class="cam-slot" id="cam-slot-2">
+        <span class="cam-slot-label">Dart 2</span>
+        <img id="cam-thumb-2" class="cam-slot-img" alt="Dart 2">
+        <button class="cam-slot-del" id="cam-del-2" title="Discard Dart 2">✕</button>
+      </div>
+      <div class="cam-slot" id="cam-slot-3">
+        <span class="cam-slot-label">Dart 3</span>
+        <img id="cam-thumb-3" class="cam-slot-img" alt="Dart 3">
+        <button class="cam-slot-del" id="cam-del-3" title="Discard Dart 3">✕</button>
+      </div>
+    </div>
+
+    <!-- Controls Row -->
+    <div class="cam-controls-row">
+      <button class="btn btn-primary btn-lg" id="cam-btn-manual-snap" style="flex: 2; font-weight: 700;">📸 Manual Snap</button>
+      <button class="btn btn-secondary btn-lg" id="cam-btn-reset-turn" style="flex: 1;">🔄 Reset Turn</button>
+    </div>
+
+    <!-- Collapsible Settings Panel -->
+    <div id="cam-settings-panel" class="cam-settings-drawer" style="display: none;">
+      <div style="font-weight: 700; margin-bottom: 0.6rem; color: var(--accent-gold);">⚙️ Detection Sensitivity Tuning</div>
+      <div class="cam-setting-row">
+        <label for="slider-impact-sens">Impact Sensitivity (Dart Hit):</label>
+        <input type="range" id="slider-impact-sens" min="0.05" max="1.0" step="0.05" value="0.15">
+        <span id="val-impact-sens">0.15%</span>
+      </div>
+      <div class="cam-setting-row">
+        <label for="slider-retrieval-cutoff">Retrieval Cutoff (Ignore Cutoff):</label>
+        <input type="range" id="slider-retrieval-cutoff" min="5" max="30" step="1" value="10">
+        <span id="val-retrieval-cutoff">10%</span>
+      </div>
+      <div class="cam-setting-row">
+        <label for="slider-settle-delay">Settle Delay (Calm wait):</label>
+        <input type="range" id="slider-settle-delay" min="150" max="800" step="50" value="350">
+        <span id="val-settle-delay">350ms</span>
+      </div>
+    </div>
+  </div>
+
   <!-- ==================== MODALS ==================== -->
   <div id="modal-stats" class="modal-overlay" style="display: none;">
     <div class="modal-content">
@@ -708,6 +811,70 @@
       <div class="modal-footer">
         <button class="btn btn-gold" id="btn-modal-export-csv">📥 Export to CSV</button>
         <button class="btn btn-secondary" id="btn-modal-close-bottom">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Edit / Rename Players -->
+  <div id="modal-edit-players" class="modal-overlay" style="display: none;">
+    <div class="modal-content" style="max-width: 500px;">
+      <div class="modal-header">
+        <h3 style="display: flex; align-items: center; gap: 0.5rem;">✏️ Edit / Rename Players</h3>
+        <button class="btn btn-secondary btn-sm" id="btn-close-edit-players">✕</button>
+      </div>
+      <div class="modal-body" style="padding: 1rem 1.5rem; max-height: 60vh; overflow-y: auto;">
+        <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 1rem;">
+          Update player names below. All standings, upcoming matches, and finished match records will update automatically.
+        </p>
+        <div id="edit-players-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-gold" id="btn-save-all-players">Save All Changes</button>
+        <button class="btn btn-secondary" id="btn-cancel-edit-players">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Darts at Double Checkout Prompt -->
+  <div id="modal-double-attempts" class="modal-overlay" style="display: none; z-index: 1050;">
+    <div class="modal-content" style="max-width: 440px; text-align: center;">
+      <div class="modal-header" style="justify-content: space-between;">
+        <h3 style="display: flex; align-items: center; gap: 0.5rem; margin: 0;">
+          🎯 Darts at Double
+        </h3>
+        <button class="btn btn-secondary btn-sm" id="btn-close-double-modal">✕</button>
+      </div>
+      <div class="modal-body" style="padding: 1.5rem;">
+        <div id="modal-double-context" style="font-size: 1.15rem; font-weight: 700; margin-bottom: 0.35rem; color: var(--accent-gold);">
+          Player 1 checked out!
+        </div>
+        <p id="modal-double-subtitle" style="font-size: 0.9rem; color: var(--text-muted); margin-bottom: 1.25rem;">
+          How many darts were thrown at doubles in this visit?
+        </p>
+
+        <!-- Quick selection buttons -->
+        <div id="modal-double-btn-group" style="display: flex; gap: 0.75rem; justify-content: center; margin-bottom: 1.25rem;">
+          <button class="btn btn-secondary btn-lg modal-dbl-count-btn" data-count="0" style="min-width: 65px; font-size: 1.25rem; font-weight: 700;">0</button>
+          <button class="btn btn-secondary btn-lg modal-dbl-count-btn" data-count="1" style="min-width: 65px; font-size: 1.25rem; font-weight: 700;">1</button>
+          <button class="btn btn-secondary btn-lg modal-dbl-count-btn" data-count="2" style="min-width: 65px; font-size: 1.25rem; font-weight: 700;">2</button>
+          <button class="btn btn-secondary btn-lg modal-dbl-count-btn" data-count="3" style="min-width: 65px; font-size: 1.25rem; font-weight: 700;">3</button>
+        </div>
+
+        <!-- Or write in manually -->
+        <div style="display: flex; align-items: center; justify-content: center; gap: 0.75rem; margin-bottom: 0.75rem;">
+          <label for="modal-double-input" style="font-size: 0.85rem; color: var(--text-muted); margin: 0;">Or write in:</label>
+          <input type="number" id="modal-double-input" class="form-control" min="0" max="3" value="1" style="width: 70px; text-align: center; font-size: 1.1rem; font-weight: 700;">
+          <button class="btn btn-gold" id="btn-modal-double-submit">Confirm</button>
+        </div>
+
+        <div id="modal-double-darts-thrown-row" style="font-size: 0.85rem; color: var(--text-muted); margin-top: 0.5rem;">
+          Darts thrown in visit:
+          <select id="modal-double-darts-count" class="form-control" style="display: inline-block; width: auto; padding: 0.2rem 0.5rem; font-size: 0.85rem; margin-left: 0.25rem;">
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3" selected>3</option>
+          </select>
+        </div>
       </div>
     </div>
   </div>
@@ -901,24 +1068,33 @@
 
   <!-- MODAL: Connect Phone / Remote Scorer -->
   <div id="modal-connect-phone" class="modal-overlay" style="display: none;">
-    <div class="modal-content" style="max-width: 520px; text-align: center;">
+    <div class="modal-content" style="max-width: 540px; text-align: center;">
       <div class="modal-header">
-        <h3 style="display: flex; align-items: center; gap: 0.5rem;">📱 Connect Phone / Remote Scorer</h3>
+        <h3 style="display: flex; align-items: center; gap: 0.5rem;" id="phone-modal-title">📱 Connect Phone</h3>
         <button class="btn btn-secondary btn-sm" id="btn-close-connect-phone">✕</button>
       </div>
-      <div class="modal-body" style="padding: 1.5rem;">
+      <div class="modal-body" style="padding: 1.25rem 1.5rem;">
+        <!-- Two QR Code Tabs -->
+        <div class="qr-modal-tabs">
+          <button class="qr-modal-tab active" id="tab-qr-remote">📱 1. Remote Scorer Keypad</button>
+          <button class="qr-modal-tab" id="tab-qr-camera">📷 2. Dartboard Camera <span class="qr-badge-https">HTTPS</span></button>
+        </div>
+
         <div id="phone-connect-online">
           <div id="phone-file-protocol-tip" style="display: none; background: rgba(227, 179, 65, 0.12); border: 1px solid var(--accent-gold); border-radius: 6px; padding: 0.6rem 0.8rem; margin-bottom: 0.85rem; font-size: 0.85rem; color: #fff; text-align: left;">
             💡 Opened via <code>file://</code>. Connected to local server! For fastest full-screen experience, you can also open <a href="http://localhost:8000" target="_blank" style="color: var(--accent-gold); font-weight: 700; text-decoration: underline;">http://localhost:8000</a> on this PC.
           </div>
-          <p style="color: var(--text-muted); margin-bottom: 0.75rem; font-size: 0.95rem;">
+          <div id="phone-camera-tip" style="display: none; background: rgba(88, 166, 255, 0.12); border: 1px solid var(--accent-blue); border-radius: 6px; padding: 0.6rem 0.8rem; margin-bottom: 0.85rem; font-size: 0.85rem; color: #fff; text-align: left;">
+            🔒 <strong>Mobile Camera Note:</strong> Mobile browsers require HTTPS to open the camera. Accept the self-signed local certificate prompt on your phone (tap <em>Advanced → Proceed</em>).
+          </div>
+          <p id="phone-qr-instructions" style="color: var(--text-muted); margin-bottom: 0.5rem; font-size: 0.92rem;">
             Scan this QR code with your phone camera or open the address in your browser:
           </p>
-          <div id="phone-qr-active-label" style="font-size: 0.9rem; font-family: monospace; font-weight: 700; color: var(--accent-gold); margin-bottom: 0.5rem; word-break: break-all;"></div>
-          <div style="background: #fff; padding: 1rem; border-radius: 12px; display: inline-block; margin-bottom: 1.25rem;">
-            <img id="phone-qr-img" src="" alt="Scan QR Code" style="width: 200px; height: 200px; display: block;">
+          <div id="phone-qr-active-label" style="font-size: 0.88rem; font-family: monospace; font-weight: 700; color: var(--accent-gold); margin-bottom: 0.5rem; word-break: break-all;"></div>
+          <div style="background: #fff; padding: 0.85rem; border-radius: 12px; display: inline-block; margin-bottom: 1rem;">
+            <img id="phone-qr-img" src="" alt="Scan QR Code" style="width: 190px; height: 190px; display: block;">
           </div>
-          <div style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.5rem; text-align: left;">
+          <div id="phone-urls-header" style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 0.5rem; text-align: left;">
             Available addresses on this computer (Wi-Fi / Hotspot / Bluetooth):
           </div>
           <div id="phone-urls-list" style="display: flex; flex-direction: column; gap: 0.5rem;"></div>
@@ -962,6 +1138,7 @@
   <script src="js/ui/tournament.js"></script>
   <script src="js/ui/modals.js"></script>
   <script src="js/ui/remote.js"></script>
+  <script src="js/ui/camera.js"></script>
 
   <!-- Bootstrap -->
   <script>

@@ -6,6 +6,7 @@ class SyncHub {
     this.isHost = Boolean(isHost);
     this.stateListeners = [];
     this.actionListeners = [];
+    this.cameraListeners = [];
     this.latest = null;
     this.seenMsgIds = new Set();
     this.eventSource = null;
@@ -54,7 +55,7 @@ class SyncHub {
       } catch (e) {}
     }
 
-    SyncHub._serverBase = null;
+    SyncHub._serverBase = undefined;
     SyncHub._serverInfo = null;
     return null;
   }
@@ -79,6 +80,9 @@ class SyncHub {
           const msg = JSON.parse(e.data);
           this.handleIncoming(msg, "sse");
         } catch (err) {}
+      };
+      es.onopen = () => {
+        this.serverAvailable = true;
       };
       es.onerror = () => {
         if (es.readyState === EventSource.CLOSED) {
@@ -117,6 +121,10 @@ class SyncHub {
           try { fn(msg.payload); } catch (e) {}
         });
       }
+    } else if (msg.type === "CAMERA_STATE") {
+      this.cameraListeners.forEach(fn => {
+        try { fn(msg.payload); } catch (e) {}
+      });
     }
   }
 
@@ -156,6 +164,16 @@ class SyncHub {
     this._postToNetwork(msg);
   }
 
+  sendCamera(payload) {
+    const msgId = `cs_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+    this.seenMsgIds.add(msgId);
+    const msg = { id: msgId, type: "CAMERA_STATE", payload };
+    if (this.bc) {
+      try { this.bc.postMessage(msg); } catch (e) {}
+    }
+    this._postToNetwork(msg);
+  }
+
   request() {
     const msgId = `rq_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
     const msg = { id: msgId, type: "REQUEST_STATE" };
@@ -171,6 +189,10 @@ class SyncHub {
 
   onAction(fn) {
     if (typeof fn === "function") this.actionListeners.push(fn);
+  }
+
+  onCamera(fn) {
+    if (typeof fn === "function") this.cameraListeners.push(fn);
   }
 }
 

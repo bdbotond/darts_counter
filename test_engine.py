@@ -498,6 +498,102 @@ def test_audit_fixes_match_and_tournament():
       throw new Error(`Group crossover M2 failed: ${mR1_2.player1} vs ${mR1_2.player2}`);
     }
 
+    // 3b. Test 4-group crossover matching (A1 vs B2, C1 vs D2, B1 vs A2, D1 vs C2)
+    const t4 = new window.Tournament({
+      name: '4-Group Crossover Test',
+      format: 'groups',
+      players: ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8'],
+      groupCount: 4,
+      advancePerGroup: 2,
+      knockoutStrategy: 'crossover'
+    });
+    t4.start();
+    t4.groups[0].standings = [{ player: 'A1', points: 4, legDiff: 4, legsFor: 6 }, { player: 'A2', points: 2, legDiff: 0, legsFor: 4 }];
+    t4.groups[1].standings = [{ player: 'B1', points: 4, legDiff: 3, legsFor: 5 }, { player: 'B2', points: 2, legDiff: 1, legsFor: 4 }];
+    t4.groups[2].standings = [{ player: 'C1', points: 4, legDiff: 2, legsFor: 5 }, { player: 'C2', points: 2, legDiff: -1, legsFor: 3 }];
+    t4.groups[3].standings = [{ player: 'D1', points: 4, legDiff: 1, legsFor: 4 }, { player: 'D2', points: 2, legDiff: -2, legsFor: 2 }];
+    t4.advanceFromGroupsToKnockout('crossover');
+
+    const r1 = t4.knockoutRounds[0];
+    if (r1.length !== 4) throw new Error(`Expected 4 first round matches for 4 groups, got ${r1.length}`);
+    // Check Round 1 crossover matchups
+    if (r1[0].player1 !== 'A1' || r1[0].player2 !== 'B2') throw new Error(`4-group M0 failed: ${r1[0].player1} vs ${r1[0].player2}`);
+    if (r1[1].player1 !== 'C1' || r1[1].player2 !== 'D2') throw new Error(`4-group M1 failed: ${r1[1].player1} vs ${r1[1].player2}`);
+    if (r1[2].player1 !== 'B1' || r1[2].player2 !== 'A2') throw new Error(`4-group M2 failed: ${r1[2].player1} vs ${r1[2].player2}`);
+    if (r1[3].player1 !== 'D1' || r1[3].player2 !== 'C2') throw new Error(`4-group M3 failed: ${r1[3].player1} vs ${r1[3].player2}`);
+
+    // Check opposite halves: A1 in Upper (M0), A2 in Lower (M2)
+    // B1 in Lower (M2), B2 in Upper (M0)
+    // C1 in Upper (M1), C2 in Lower (M3)
+    // D1 in Lower (M3), D2 in Upper (M1)
+    const groups = ['A', 'B', 'C', 'D'];
+    groups.forEach(gid => {
+      const p1 = `${gid}1`;
+      const p2 = `${gid}2`;
+      let m1 = -1, m2 = -1;
+      r1.forEach((m, idx) => {
+        if (m.player1 === p1 || m.player2 === p1) m1 = idx;
+        if (m.player1 === p2 || m.player2 === p2) m2 = idx;
+      });
+      if (m1 === -1 || m2 === -1) throw new Error(`Player missing in bracket for group ${gid}`);
+      if (m1 === m2) throw new Error(`Group ${gid} matched against each other in round 1!`);
+      const half1 = m1 < 2;
+      const half2 = m2 < 2;
+      if (half1 === half2) throw new Error(`Group ${gid} qualifiers placed in same half!`);
+    });
+
+    // 3c. Test 4-group Seeded strategy
+    const t4Seed = new window.Tournament({
+      name: '4-Group Seeded Test',
+      format: 'groups',
+      players: ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8'],
+      groupCount: 4,
+      advancePerGroup: 2
+    });
+    t4Seed.start();
+    t4Seed.groups[0].standings = [{ player: 'A1', points: 6, legDiff: 6, legsFor: 6 }, { player: 'A2', points: 2, legDiff: 0, legsFor: 4 }];
+    t4Seed.groups[1].standings = [{ player: 'B1', points: 4, legDiff: 3, legsFor: 5 }, { player: 'B2', points: 2, legDiff: 1, legsFor: 4 }];
+    t4Seed.groups[2].standings = [{ player: 'C1', points: 4, legDiff: 2, legsFor: 5 }, { player: 'C2', points: 4, legDiff: 2, legsFor: 5 }];
+    t4Seed.groups[3].standings = [{ player: 'D1', points: 2, legDiff: 1, legsFor: 4 }, { player: 'D2', points: 0, legDiff: -6, legsFor: 1 }];
+    t4Seed.advanceFromGroupsToKnockout('seeded');
+
+    const r1Seed = t4Seed.knockoutRounds[0];
+    groups.forEach(gid => {
+      const p1 = `${gid}1`;
+      const p2 = `${gid}2`;
+      r1Seed.forEach((m, idx) => {
+        if ((m.player1 === p1 && m.player2 === p2) || (m.player1 === p2 && m.player2 === p1)) {
+          throw new Error(`Seeded strategy paired group ${gid} together in match ${idx}`);
+        }
+      });
+    });
+
+    // 3d. Test 3-group Crossover with BYEs
+    const t3 = new window.Tournament({
+      name: '3-Group Crossover Test',
+      format: 'groups',
+      players: ['P1', 'P2', 'P3', 'P4', 'P5', 'P6'],
+      groupCount: 3,
+      advancePerGroup: 2
+    });
+    t3.start();
+    t3.groups[0].standings = [{ player: 'A1', points: 4, legDiff: 4, legsFor: 6 }, { player: 'A2', points: 2, legDiff: 0, legsFor: 4 }];
+    t3.groups[1].standings = [{ player: 'B1', points: 4, legDiff: 3, legsFor: 5 }, { player: 'B2', points: 2, legDiff: 1, legsFor: 4 }];
+    t3.groups[2].standings = [{ player: 'C1', points: 4, legDiff: 2, legsFor: 5 }, { player: 'C2', points: 2, legDiff: -1, legsFor: 3 }];
+    t3.advanceFromGroupsToKnockout('crossover');
+
+    const r1_3g = t3.knockoutRounds[0];
+    if (r1_3g.length !== 4) throw new Error(`Expected 4 matches (size 8) for 3 groups, got ${r1_3g.length}`);
+    // Top 2 winners A1 and B1 must have BYEs
+    const a1Match = r1_3g.find(m => m.player1 === 'A1' || m.player2 === 'A1');
+    const b1Match = r1_3g.find(m => m.player1 === 'B1' || m.player2 === 'B1');
+    if (!a1Match || (a1Match.player1 !== 'BYE' && a1Match.player2 !== 'BYE')) throw new Error('A1 did not receive a BYE');
+    if (!b1Match || (b1Match.player1 !== 'BYE' && b1Match.player2 !== 'BYE')) throw new Error('B1 did not receive a BYE');
+    // Ensure BYE matches automatically propagated
+    t3.propagateBracket();
+    if (!a1Match.isFinished || a1Match.winner !== 'A1') throw new Error('A1 BYE match did not finish with A1 winner');
+    if (!b1Match.isFinished || b1Match.winner !== 'B1') throw new Error('B1 BYE match did not finish with B1 winner');
+
     // 4. Test downstream match reset on replay
     const t2 = new window.Tournament({
       name: 'Replay Downstream Reset',
@@ -522,6 +618,44 @@ def test_audit_fixes_match_and_tournament():
     const g = { players: ['X', 'Y'], matches: [{ player1: 'X', player2: 'Y', legsP1: 2, legsP2: 1, winner: 'X', isFinished: true }] };
     t.updateGroupStandings(g);
     if (g.standings[0].legDiff !== 1 || g.standings[0].diff !== 1) throw new Error('Standings diff/legDiff mismatch');
+
+    // 6. Test renamePlayer after tournament started
+    const tRename = new window.Tournament({
+      name: 'Rename Test',
+      format: 'groups',
+      players: ['Alpha', 'Beta', 'Gamma', 'Delta'],
+      groupCount: 2,
+      advancePerGroup: 2
+    });
+    tRename.start();
+    // Play a match in Group A
+    tRename.recordMatchResult('g_A_m1', {
+      winner: 'Alpha',
+      legsP1: 2,
+      legsP2: 0,
+      p1Stats: { name: 'Alpha', totalScore: 600, totalDarts: 15, legsWon: 2, legsLost: 0 },
+      p2Stats: { name: 'Gamma', totalScore: 300, totalDarts: 15, legsWon: 0, legsLost: 2 }
+    });
+
+    // Rename 'Alpha' to 'AlphaPro'
+    const renameRes = tRename.renamePlayer('Alpha', 'AlphaPro');
+    if (!renameRes.success) throw new Error(`Rename failed: ${renameRes.error}`);
+    if (!tRename.players.includes('AlphaPro') || tRename.players.includes('Alpha')) throw new Error('t.players not updated on rename');
+    const grpA = tRename.groups.find(gx => gx.id === 'A');
+    if (!grpA.players.includes('AlphaPro') || grpA.players.includes('Alpha')) throw new Error('group.players not updated on rename');
+    if (grpA.matches[0].player1 !== 'AlphaPro' || grpA.matches[0].winner !== 'AlphaPro') throw new Error('group.matches not updated on rename');
+    if (grpA.standings[0].player !== 'AlphaPro') throw new Error('group.standings not updated on rename');
+
+    // Verify stats map uses new name
+    const stats = tRename.getOverallPlayerStats();
+    const alphaStats = stats.find(s => s.player === 'AlphaPro');
+    if (!alphaStats || alphaStats.matchesWon !== 1) throw new Error('getOverallPlayerStats missing renamed player or lost stats');
+
+    // Validation checks
+    const dupRes = tRename.renamePlayer('AlphaPro', 'Beta');
+    if (dupRes.success) throw new Error('Duplicate name was not rejected');
+    const emptyRes = tRename.renamePlayer('AlphaPro', '   ');
+    if (emptyRes.success) throw new Error('Empty name was not rejected');
     """
     res = subprocess.run(["node", "-e", node_test_script], capture_output=True, text=True)
     assert res.returncode == 0, f"Audit fixes test failed: {res.stderr}"
@@ -611,6 +745,86 @@ def test_checkout_table_and_matchplay_deep_audit():
     if (t8.knockoutRounds[1][0].isFinished) throw new Error('SF1 should be reset');
     if (t8.knockoutRounds[2][0].player1 !== null) throw new Error('Final player1 must cascade-clear to null, got: ' + t8.knockoutRounds[2][0].player1);
     if (t8.matchStatsRegistry['ko_r2_m1']) throw new Error('Invalidated SF1 stats should be removed from registry');
+
+    // 5. Test Match double tracking with attempts > 1 and misses on finishable scores
+    const mDbl = new window.DartsMatch({
+      player1: 'Alice',
+      player2: 'Bob',
+      startingScore: 100,
+      legsToWin: 1,
+      doubleOut: true,
+      trackDoubles: true
+    });
+    // Turn 1 Alice: score 60 (leaves 40, finishable)
+    mDbl.recordVisit({ score: 60, dartsCount: 3, doubleAttempts: 0 });
+    // Turn 1 Bob: score 50 (leaves 50, finishable)
+    mDbl.recordVisit({ score: 50, dartsCount: 3, doubleAttempts: 0 });
+    // Turn 2 Alice: had 40 left. Throws 20 (missed D20 into S20, then missed D10, leaves 20).
+    // 2 double attempts in this visit!
+    mDbl.recordVisit({ score: 20, dartsCount: 3, doubleAttempts: 2 });
+    // Turn 2 Bob: had 50 left. Misses Bull, scores 25 (leaves 25).
+    // 1 double attempt (Bull)
+    mDbl.recordVisit({ score: 25, dartsCount: 3, doubleAttempts: 1 });
+    // Turn 3 Alice: has 20 left. Throws 2 darts at D10, hits on 2nd dart (checks out!).
+    // 2 double attempts in this visit, checked out in 2 darts!
+    mDbl.recordVisit({ score: 20, dartsCount: 2, doubleAttempts: 2 });
+
+    if (!mDbl.isFinished || mDbl.winner !== 'Alice') throw new Error('Match did not finish with Alice winning');
+    const p1Stats = mDbl.getPlayerStats(0);
+    if (p1Stats.doubleAttempts !== 4) throw new Error(`Expected 4 double attempts for Alice, got ${p1Stats.doubleAttempts}`);
+    if (p1Stats.doubleHits !== 1) throw new Error(`Expected 1 double hit for Alice, got ${p1Stats.doubleHits}`);
+    if (p1Stats.checkoutPct !== 25) throw new Error(`Expected 25% checkout for Alice, got ${p1Stats.checkoutPct}`);
+
+    // 6. Test Group Standings tiebreaker metrics when wins, diff, and legs are tied (3-way cycle)
+    const tTie = new window.Tournament({
+      name: 'Tiebreaker Metrics Test',
+      format: 'groups',
+      players: ['Player1', 'Player2', 'Player3'],
+      groupCount: 1,
+      advancePerGroup: 2
+    });
+    tTie.start();
+    const grp = tTie.groups[0];
+
+    // Fixture 1: g_A_m1 (Player1 vs Player2): Player1 wins 2-1
+    tTie.recordMatchResult('g_A_m1', {
+      winner: 'Player1',
+      legsP1: 2,
+      legsP2: 1,
+      p1Stats: { totalScore: 600, totalDarts: 30, doubleAttempts: 4, doubleHits: 2 }, // avg 60.0
+      p2Stats: { totalScore: 750, totalDarts: 30, doubleAttempts: 3, doubleHits: 1 }  // avg 75.0
+    });
+
+    // Fixture 2: g_A_m2 (Player1 vs Player3): Player3 wins 2-1 (legsP1: 1, legsP2: 2)
+    tTie.recordMatchResult('g_A_m2', {
+      winner: 'Player3',
+      legsP1: 1,
+      legsP2: 2,
+      p1Stats: { totalScore: 600, totalDarts: 30, doubleAttempts: 3, doubleHits: 1 }, // avg 60.0 -> total avg 60.0
+      p2Stats: { totalScore: 700, totalDarts: 30, doubleAttempts: 4, doubleHits: 2 }  // P3: avg 70.0
+    });
+
+    // Fixture 3: g_A_m3 (Player2 vs Player3): Player2 wins 2-1 (legsP1: 2, legsP2: 1)
+    tTie.recordMatchResult('g_A_m3', {
+      winner: 'Player2',
+      legsP1: 2,
+      legsP2: 1,
+      p1Stats: { totalScore: 850, totalDarts: 30, doubleAttempts: 4, doubleHits: 2 }, // P2: avg 85.0 -> total avg 80.0
+      p2Stats: { totalScore: 700, totalDarts: 30, doubleAttempts: 4, doubleHits: 1 }  // P3: avg 70.0 -> total avg 70.0
+    });
+
+    // All players: 1 win, 2 pts, 3 legsFor, 3 legsAgainst (diff 0).
+    // Tiebreaker resolves by 3-dart average:
+    // Player2 avg = (750+850)/60*3 = 80.0
+    // Player3 avg = (700+700)/60*3 = 70.0
+    // Player1 avg = (600+600)/60*3 = 60.0
+    if (grp.standings[0].player !== 'Player2') throw new Error(`Expected Player2 at #1 on 3-dart avg tiebreaker, got ${grp.standings[0].player}`);
+    if (grp.standings[1].player !== 'Player3') throw new Error(`Expected Player3 at #2, got ${grp.standings[1].player}`);
+    if (grp.standings[2].player !== 'Player1') throw new Error(`Expected Player1 at #3, got ${grp.standings[2].player}`);
+
+    // Verify 3-dart average and checkoutPct populated on standings
+    if (grp.standings[0].threeDartAvg !== 80) throw new Error(`Expected Player2 avg 80, got ${grp.standings[0].threeDartAvg}`);
+    if (!grp.standings[0].checkoutPct || grp.standings[0].checkoutPct <= 0) throw new Error('checkoutPct not populated in standings');
     """
     res = subprocess.run(["node", "-e", node_test_script], capture_output=True, text=True)
     assert res.returncode == 0, f"Deep audit test failed: {res.stderr}"
@@ -686,7 +900,356 @@ def test_server_and_mobile_remote():
         )
         post_resp2 = urllib.request.urlopen(req2)
         assert post_resp2.status == 200
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
+def test_tournament_crossover_placeholders_and_repechage_fairness():
+    """Verify that buildKnockoutSlots never yields placeholder strings (e.g. B3, A2)
+    and that 2-group crossover with advance > 2 never produces duplicate pairings."""
+    import subprocess
+    js_code = """
+    const fs = require('fs');
+    const vm = require('vm');
+    const context = { window: {}, console };
+    vm.createContext(context);
+    vm.runInContext(fs.readFileSync('js/engine/checkouts.js', 'utf8'), context);
+    vm.runInContext(fs.readFileSync('js/engine/match.js', 'utf8'), context);
+    vm.runInContext(fs.readFileSync('js/engine/tournament.js', 'utf8'), context);
+    const { Tournament } = context.window;
+
+    // 1. Verify no unresolved placeholder strings across formats and group counts
+    for (let n of [3, 4, 5, 7, 9, 16]) {
+      for (let adv of [1, 2, 3, 4]) {
+        for (let strat of ['crossover', 'seeded', 'random']) {
+          const players = Array.from({length: n}, (_, i) => `P_${i+1}`);
+          const t = new Tournament({
+            format: 'groups',
+            players,
+            groupCount: 2,
+            advancePerGroup: adv,
+            knockoutStrategy: strat
+          });
+          t.start();
+          const slots = t.buildKnockoutSlots(strat);
+          slots.forEach(s => {
+            if (/^[A-Z][0-9]+$/.test(s) && !players.includes(s)) {
+              throw new Error(`Placeholder ${s} leaked into slots for N=${n}, adv=${adv}, strat=${strat}`);
+            }
+          });
+        }
+      }
+    }
+
+    // 2. Verify 2-group crossover with advance=4 does not duplicate matches or pair a player with themselves
+    const gA = [{player:'A1'}, {player:'A2'}, {player:'A3'}, {player:'A4'}];
+    const gB = [{player:'B1'}, {player:'B2'}, {player:'B3'}, {player:'B4'}];
+    const tG2 = new Tournament({
+      format: 'groups',
+      players: ['A1','A2','A3','A4','B1','B2','B3','B4'],
+      groupCount: 2,
+      advancePerGroup: 4,
+      knockoutStrategy: 'crossover'
+    });
+    tG2.start();
+    tG2.groups[0].standings = gA;
+    tG2.groups[1].standings = gB;
+    const slots = tG2.buildKnockoutSlots('crossover');
+    const seen = new Set();
+    slots.forEach(p => {
+      if (p !== 'BYE') {
+        if (seen.has(p)) throw new Error(`Player ${p} duplicated in crossover slots!`);
+        seen.add(p);
+      }
+    });
+    if (seen.size !== 8) throw new Error(`Expected all 8 qualifiers in G=2 adv=4, got ${seen.size}`);
+
+    // Verify Draw does not increment matchesLost in getOverallPlayerStats
+    tG2.recordMatchResult('g_A_m1', {
+      winner: 'Draw', legsP1: 2, legsP2: 2,
+      p1Stats: { name: 'A1', legsWon: 2, legsLost: 2 },
+      p2Stats: { name: 'A2', legsWon: 2, legsLost: 2 }
+    });
+    const ovStats = tG2.getOverallPlayerStats();
+    const a1St = ovStats.find(s => s.player === 'A1');
+    if (!a1St || a1St.matchesLost !== 0) throw new Error(`Draw should not count as loss, got matchesLost=${a1St && a1St.matchesLost}`);
+
+    // 3. Verify getMatchLoser on BYE walkover returns 'BYE'
+    const walkoverMatch = { id: 'm1', player1: 'A1', player2: 'BYE', winner: 'A1', isFinished: true };
+    const loser = tG2.getMatchLoser(walkoverMatch);
+    if (loser !== 'BYE') throw new Error(`getMatchLoser on walkover returned ${loser}, expected BYE`);
+
+    console.log("OK");
+    """
+    proc = subprocess.run(["node", "-e", js_code], capture_output=True, text=True, check=True)
+    assert "OK" in proc.stdout
+
+def test_camera_and_dataset_pairing():
+    import urllib.request
+    import json
+    import base64
+    import os
+    import threading
+    from http.server import ThreadingHTTPServer
+    import server
+
+    # 1. Test DartsMatch activeVisitKey in JS
+    import subprocess
+    js_test = """
+    const fs = require('fs');
+    const vm = require('vm');
+    const context = { window: {} };
+    vm.createContext(context);
+    vm.runInContext(fs.readFileSync('js/engine/checkouts.js', 'utf8'), context);
+    vm.runInContext(fs.readFileSync('js/engine/match.js', 'utf8'), context);
+    const { DartsMatch } = context.window;
+
+    const m = new DartsMatch({ id: 'match_test123', player1: 'P1', player2: 'P2' });
+    if (m.getActiveVisitKey() !== 'match_test123_L1_V1') {
+      throw new Error(`Expected match_test123_L1_V1, got ${m.getActiveVisitKey()}`);
+    }
+    const state = m.getStatePayload();
+    if (state.activeVisitKey !== 'match_test123_L1_V1') {
+      throw new Error(`State payload missing activeVisitKey: ${state.activeVisitKey}`);
+    }
+
+    // Record a visit
+    m.recordVisit({ score: 60, dartsCount: 3 });
+    if (m.getActiveVisitKey() !== 'match_test123_L1_V2') {
+      throw new Error(`Expected match_test123_L1_V2, got ${m.getActiveVisitKey()}`);
+    }
+    console.log("MATCH_VISIT_KEY_OK");
+    """
+    proc = subprocess.run(["node", "-e", js_test], capture_output=True, text=True, check=True)
+    assert "MATCH_VISIT_KEY_OK" in proc.stdout
+
+    # 2. Test server capture, state, commit, and undo
+    test_port = 18766
+    server_address = ("127.0.0.1", test_port)
+    httpd = ThreadingHTTPServer(server_address, server.DartsHTTPRequestHandler)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+
+    try:
+        # Check /api/info returns cameraUrls
+        info_req = urllib.request.urlopen(f"http://127.0.0.1:{test_port}/api/info")
+        info_data = json.loads(info_req.read().decode())
+        assert "cameraUrls" in info_data
+        assert any("?screen=camera" in u for u in info_data["cameraUrls"])
+
+        # Test POST /api/capture for Dart 1 and Dart 2
+        fake_jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xdb\x00C\x00\xff\xd9"
+        b64_img = "data:image/jpeg;base64," + base64.b64encode(fake_jpeg).decode()
+
+        cap1 = {
+            "visitKey": "test_m_L1_V1",
+            "matchId": "test_m",
+            "legIndex": 1,
+            "visitNumber": 1,
+            "dartIndex": 1,
+            "timestamp": "20261103_120001",
+            "imageBase64": b64_img
+        }
+        req_cap1 = urllib.request.Request(
+            f"http://127.0.0.1:{test_port}/api/capture",
+            data=json.dumps(cap1).encode(),
+            headers={"Content-Type": "application/json"}
+        )
+        res_cap1 = urllib.request.urlopen(req_cap1)
+        data_cap1 = json.loads(res_cap1.read().decode())
+        assert data_cap1.get("status") == "ok"
+        assert data_cap1.get("capturedDarts") == 1
+
+        cap2 = {
+            "visitKey": "test_m_L1_V1",
+            "matchId": "test_m",
+            "legIndex": 1,
+            "visitNumber": 1,
+            "dartIndex": 2,
+            "timestamp": "20261103_120002",
+            "imageBase64": b64_img
+        }
+        req_cap2 = urllib.request.Request(
+            f"http://127.0.0.1:{test_port}/api/capture",
+            data=json.dumps(cap2).encode(),
+            headers={"Content-Type": "application/json"}
+        )
+        res_cap2 = urllib.request.urlopen(req_cap2)
+        data_cap2 = json.loads(res_cap2.read().decode())
+        assert data_cap2.get("capturedDarts") == 2
+
+        # Verify /api/camera/state returns staged count 2
+        st_req = urllib.request.urlopen(f"http://127.0.0.1:{test_port}/api/camera/state?visitKey=test_m_L1_V1")
+        st_data = json.loads(st_req.read().decode())
+        assert st_data.get("capturedDarts") == 2
+
+        # Test POST /api/dataset/commit_visit
+        commit_payload = {
+            "visitKey": "test_m_L1_V1",
+            "matchId": "test_m",
+            "legIndex": 1,
+            "visitNumber": 1,
+            "player": "Player 1",
+            "score": 100,
+            "bust": False,
+            "dartBreakdown": [
+                {"target": 20, "multiplier": 3, "score": 60, "label": "T20"},
+                {"target": 20, "multiplier": 1, "score": 20, "label": "20"},
+                {"target": 10, "multiplier": 2, "score": 20, "label": "D10"}
+            ]
+        }
+        req_commit = urllib.request.Request(
+            f"http://127.0.0.1:{test_port}/api/dataset/commit_visit",
+            data=json.dumps(commit_payload).encode(),
+            headers={"Content-Type": "application/json"}
+        )
+        res_commit = urllib.request.urlopen(req_commit)
+        data_commit = json.loads(res_commit.read().decode())
+        assert data_commit.get("status") == "ok"
+        assert data_commit.get("savedCount") == 2
+        files = data_commit.get("files", [])
+        assert any("_d1_T20_tot100.jpg" in f for f in files)
+        assert any("_d2_20_tot100.jpg" in f for f in files)
+
+        # Verify files on disk and labels
+        for f in files:
+            fpath = os.path.join(server.dataset_mgr.images_dir, f)
+            assert os.path.exists(fpath), f"Committed file {fpath} must exist"
+
+        with open(server.dataset_mgr.csv_path, "r", encoding="utf-8") as csv_f:
+            csv_content = csv_f.read()
+            assert "test_m" in csv_content
+            assert "T20" in csv_content
+
+        with open(server.dataset_mgr.jsonl_path, "r", encoding="utf-8") as jsonl_f:
+            jsonl_content = jsonl_f.read()
+            assert "test_m" in jsonl_content
+            assert "tot100" in jsonl_content or "dart_label" in jsonl_content
+
+        # Test POST /api/dataset/undo_visit rolls back files and labels (even if commit_history cleared on restart)
+        server.dataset_mgr.commit_history.clear()
+        req_undo = urllib.request.Request(
+            f"http://127.0.0.1:{test_port}/api/dataset/undo_visit",
+            data=json.dumps({"visitKey": "test_m_L1_V1"}).encode(),
+            headers={"Content-Type": "application/json"}
+        )
+        res_undo = urllib.request.urlopen(req_undo)
+        data_undo = json.loads(res_undo.read().decode())
+        assert data_undo.get("status") == "ok"
+        assert data_undo.get("undone") is True
+
+        # Files should be removed from disk
+        for f in files:
+            fpath = os.path.join(server.dataset_mgr.images_dir, f)
+            assert not os.path.exists(fpath), f"Undone file {fpath} should be removed"
+
+        # Image bytes restored to staged for re-labeling
+        assert server.dataset_mgr.get_staged_count("test_m_L1_V1") == 2
+
+        # Clean up staging
+        server.dataset_mgr.reset_visit("test_m_L1_V1")
+
+        # --- Test Overthrow Bust in 2 darts (3 frames staged, 3rd ignored) ---
+        for d_idx in (1, 2, 3):
+            req_cap_b = urllib.request.Request(
+                f"http://127.0.0.1:{test_port}/api/capture",
+                data=json.dumps({
+                    "visitKey": "test_m_L1_V2",
+                    "matchId": "test_m",
+                    "legIndex": 1,
+                    "visitNumber": 2,
+                    "dartIndex": d_idx,
+                    "timestamp": f"20261103_12001{d_idx}",
+                    "imageBase64": b64_img
+                }).encode(),
+                headers={"Content-Type": "application/json"}
+            )
+            urllib.request.urlopen(req_cap_b)
+
+        # Commit 2-dart overthrow bust (score=0, enteredScore=80, dartsCount=2, bust=True)
+        commit_bust_payload = {
+            "visitKey": "test_m_L1_V2",
+            "matchId": "test_m",
+            "legIndex": 1,
+            "visitNumber": 2,
+            "player": "Player 1",
+            "score": 0,
+            "enteredScore": 80,
+            "dartsCount": 2,
+            "bust": True,
+            "legWon": False,
+            "matchWon": False,
+            "dartBreakdown": [
+                {"target": 20, "multiplier": 1, "score": 20, "label": "20"},
+                {"target": 20, "multiplier": 3, "score": 60, "label": "T20"}
+            ]
+        }
+        req_commit_b = urllib.request.Request(
+            f"http://127.0.0.1:{test_port}/api/dataset/commit_visit",
+            data=json.dumps(commit_bust_payload).encode(),
+            headers={"Content-Type": "application/json"}
+        )
+        data_commit_b = json.loads(urllib.request.urlopen(req_commit_b).read().decode())
+        assert data_commit_b.get("savedCount") == 2, "3rd extra staged frame must be ignored on 2-dart bust"
+        b_files = data_commit_b.get("files", [])
+        assert any("_d1_20_tot0_over80_BUST_2d.jpg" in f for f in b_files)
+        assert any("_d2_T20_tot0_over80_BUST_2d.jpg" in f for f in b_files)
+
+        # Rollback bust test files
+        urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{test_port}/api/dataset/undo_visit",
+            data=json.dumps({"visitKey": "test_m_L1_V2"}).encode(),
+            headers={"Content-Type": "application/json"}
+        ))
+        server.dataset_mgr.reset_visit("test_m_L1_V2")
+
+        # --- Test Match/Leg Win in 1 dart ---
+        urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{test_port}/api/capture",
+            data=json.dumps({
+                "visitKey": "test_m_L1_V3",
+                "matchId": "test_m",
+                "legIndex": 1,
+                "visitNumber": 3,
+                "dartIndex": 1,
+                "timestamp": "20261103_120021",
+                "imageBase64": b64_img
+            }).encode(),
+            headers={"Content-Type": "application/json"}
+        ))
+        commit_win_payload = {
+            "visitKey": "test_m_L1_V3",
+            "matchId": "test_m",
+            "legIndex": 1,
+            "visitNumber": 3,
+            "player": "Player 1",
+            "score": 40,
+            "enteredScore": 40,
+            "dartsCount": 1,
+            "bust": False,
+            "legWon": True,
+            "matchWon": True,
+            "dartBreakdown": [
+                {"target": 20, "multiplier": 2, "score": 40, "isDouble": True, "label": "D20"}
+            ]
+        }
+        req_commit_w = urllib.request.Request(
+            f"http://127.0.0.1:{test_port}/api/dataset/commit_visit",
+            data=json.dumps(commit_win_payload).encode(),
+            headers={"Content-Type": "application/json"}
+        )
+        data_commit_w = json.loads(urllib.request.urlopen(req_commit_w).read().decode())
+        assert data_commit_w.get("savedCount") == 1
+        w_files = data_commit_w.get("files", [])
+        assert any("_d1_D20_tot40_WIN_1d.jpg" in f for f in w_files)
+
+        # Rollback win test files
+        urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{test_port}/api/dataset/undo_visit",
+            data=json.dumps({"visitKey": "test_m_L1_V3"}).encode(),
+            headers={"Content-Type": "application/json"}
+        ))
+        server.dataset_mgr.reset_visit("test_m_L1_V3")
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -708,8 +1271,11 @@ if __name__ == "__main__":
     test_universal_repechage_even_odd_players()
     test_audit_fixes_match_and_tournament()
     test_checkout_table_and_matchplay_deep_audit()
+    test_tournament_crossover_placeholders_and_repechage_fairness()
     test_server_and_mobile_remote()
-    print("ALL TESTS PASSED: 17/17 checks verified successfully.")
+    test_camera_and_dataset_pairing()
+    print("ALL TESTS PASSED: 19/19 checks verified successfully.")
+
 
 
 

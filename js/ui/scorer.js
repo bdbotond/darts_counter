@@ -48,9 +48,10 @@ App.renderScorer = function() {
 
   const activeScore = state.scores[state.currentTurn];
   const doublePrompt = document.getElementById("numeric-double-prompt");
-  if (isFinishPossible(activeScore, match.doubleOut)) {
+  if (activeScore <= 180) {
     doublePrompt.style.display = "flex";
-    const showDblBtns = Boolean(match.trackDoubles && match.doubleOut);
+    const canFinish = isFinishPossible(activeScore, match.doubleOut);
+    const showDblBtns = Boolean(canFinish && match.trackDoubles && match.doubleOut);
     const lbl = doublePrompt.querySelector(".double-prompt-label");
     const btns = doublePrompt.querySelector(".double-prompt-buttons");
     if (lbl) lbl.style.display = showDblBtns ? "" : "none";
@@ -76,7 +77,9 @@ App.renderScorer = function() {
     const pName = v.playerIndex === 0 ? match.player1 : match.player2;
     const badge = document.createElement("div");
     badge.className = `visit-badge ${v.bust ? "bust" : ""}`;
-    badge.textContent = `${pName}: ${v.bust ? "BUST" : v.score + " pts"}`;
+    const dartTag = (v.dartsCount && v.dartsCount < 3) ? ` (${v.dartsCount}d)` : "";
+    const bustDetail = (v.bust && v.enteredScore > 0) ? `BUST (${v.enteredScore})` : "BUST";
+    badge.textContent = `${pName}: ${v.bust ? bustDetail : v.score + " pts"}${dartTag}`;
     logFrag.appendChild(badge);
   });
   logContainer.appendChild(logFrag);
@@ -175,8 +178,77 @@ App.initScorerUI = function() {
     }
   });
 
+App.lastCameraCapturedDarts = 0;
+
+App.commitVisitToDataset = function(visitRecord, match) {
+  if (!visitRecord || !match) return;
+  const base = (App.sync && App.sync.serverBase) || "";
+  const payload = {
+    visitKey: visitRecord.visitKey,
+    matchId: match.id,
+    legIndex: visitRecord.legIndex || match.currentLegIndex,
+    visitNumber: visitRecord.visitNumber || 1,
+    player: visitRecord.playerIndex === 0 ? match.player1 : match.player2,
+    score: visitRecord.score,
+    enteredScore: typeof visitRecord.enteredScore === "number" ? visitRecord.enteredScore : visitRecord.score,
+    dartsCount: visitRecord.dartsCount || 3,
+    bust: Boolean(visitRecord.bust),
+    legWon: Boolean(visitRecord.legWon),
+    matchWon: Boolean(visitRecord.matchWon),
+    dartBreakdown: visitRecord.dartBreakdown || null
+  };
+  App.lastCameraCapturedDarts = 0;
+  fetch(`${base}/api/dataset/commit_visit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  }).catch(() => {});
+};
+
+App.undoVisitFromDataset = function(visitKey) {
+  if (!visitKey) return;
+  const base = (App.sync && App.sync.serverBase) || "";
+  fetch(`${base}/api/dataset/undo_visit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ visitKey })
+  }).catch(() => {});
+};
+
+App.updateCameraBadge = function(data) {
+  if (data && (data.visitEndedEarly || data.reset)) return;
+  const badge = document.getElementById("scorer-camera-badge");
+  const remBadge = document.getElementById("rem-camera-badge");
+  const count = (data && typeof data.capturedDarts === "number") ? data.capturedDarts : 0;
+  App.lastCameraCapturedDarts = count;
+  const text = `📷 Cam: ${count}/3`;
+  if (badge) {
+    badge.textContent = text;
+    if (count > 0) {
+      badge.style.color = "var(--accent-gold)";
+      badge.style.borderColor = "var(--accent-gold)";
+    } else {
+      badge.style.color = "";
+      badge.style.borderColor = "";
+    }
+  }
+  if (remBadge) {
+    remBadge.textContent = text;
+    if (count > 0) {
+      remBadge.style.color = "var(--accent-gold)";
+      remBadge.style.borderColor = "var(--accent-gold)";
+    } else {
+      remBadge.style.color = "";
+      remBadge.style.borderColor = "";
+    }
+  }
+};
+
   document.getElementById("btn-undo-turn").addEventListener("click", () => {
     if (App.activeMatch && App.activeMatch.undo()) {
+      if (App.activeMatch.lastUndoneVisitKey) {
+        App.undoVisitFromDataset(App.activeMatch.lastUndoneVisitKey);
+      }
       const modalFinish = document.getElementById("modal-match-finish");
       if (modalFinish) modalFinish.style.display = "none";
       const modalBo = document.getElementById("modal-bull-off");
@@ -205,6 +277,7 @@ App.initScorerUI = function() {
 
   // --- Remote phone action handler ---
   if (App.sync) {
+    App.sync.onCamera(App.updateCameraBadge);
     App.sync.onAction((action) => {
       if (!action || !App.activeMatch) return;
       if (action.type === "VISIT") {
@@ -216,27 +289,36 @@ App.initScorerUI = function() {
             dartBreakdown: action.dartBreakdown,
             bust: action.bust
           });
+          const lastVisit = App.activeMatch.history.length > 0 ? App.activeMatch.history[App.activeMatch.history.length - 1].visit : null;
+          if (lastVisit && App.commitVisitToDataset) App.commitVisitToDataset(lastVisit, App.activeMatch);
           if (App.resetKeypad) App.resetKeypad();
           App.renderScorer();
         } else {
           const pIdx = App.activeMatch.currentTurn;
           const curScore = App.activeMatch.currentLeg.scores[pIdx];
           let isBust = Boolean(action.bust);
-          if (App.activeMatch.doubleOut && !isBust && (curScore - action.score === 0) && !isFinishPossible(curScore, true)) {
+          const enteredVal = typeof action.enteredScore === "number" ? action.enteredScore : (action.score || 0);
+          const remaining = curScore - enteredVal;
+          if (!isBust && (remaining < 0 || (App.activeMatch.doubleOut && remaining === 1) || (App.activeMatch.doubleOut && remaining === 0 && !isFinishPossible(curScore, true)))) {
             isBust = true;
           }
           App.activeMatch.recordVisit({
-            score: isBust ? 0 : action.score,
+            score: enteredVal,
             dartsCount: action.dartsCount || 3,
             doubleAttempts: action.doubleAttempts || 0,
             bust: isBust
           });
+          const lastVisit = App.activeMatch.history.length > 0 ? App.activeMatch.history[App.activeMatch.history.length - 1].visit : null;
+          if (lastVisit && App.commitVisitToDataset) App.commitVisitToDataset(lastVisit, App.activeMatch);
           const numInput = document.getElementById("input-numeric-score");
           if (numInput) numInput.value = "";
           App.renderScorer();
         }
       } else if (action.type === "UNDO") {
         if (App.activeMatch && App.activeMatch.undo()) {
+          if (App.activeMatch.lastUndoneVisitKey && App.undoVisitFromDataset) {
+            App.undoVisitFromDataset(App.activeMatch.lastUndoneVisitKey);
+          }
           const modalFinish = document.getElementById("modal-match-finish");
           if (modalFinish) modalFinish.style.display = "none";
           const modalBo = document.getElementById("modal-bull-off");

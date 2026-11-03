@@ -75,7 +75,27 @@ App.initRemote = function() {
     if (mult === 3 && t) t.classList.add("active");
   }
 
+  function getRemoteKeypadPreviewState() {
+    if (!currentState || !currentState.scores) return { ended: false, bust: false, won: false };
+    let running = currentState.scores[currentState.currentTurn];
+    const doubleOut = currentState.doubleOut !== false;
+    for (let i = 0; i < remoteDarts.length; i++) {
+      const d = remoteDarts[i];
+      const next = running - d.score;
+      if (doubleOut) {
+        if (next < 0 || next === 1 || (next === 0 && !d.isDouble)) return { ended: true, bust: true, won: false };
+        if (next === 0 && d.isDouble) return { ended: true, bust: false, won: true };
+      } else {
+        if (next < 0) return { ended: true, bust: true, won: false };
+        if (next === 0) return { ended: true, bust: false, won: true };
+      }
+      running = next;
+    }
+    return { ended: false, bust: false, won: false };
+  }
+
   function updateKeypadSlots() {
+    const preview = getRemoteKeypadPreviewState();
     for (let i = 1; i <= 3; i++) {
       const slot = document.getElementById(`rem-slot-${i}`);
       const val = document.getElementById(`rem-slot-val-${i}`);
@@ -86,14 +106,18 @@ App.initRemote = function() {
       } else {
         if (val) val.textContent = "-";
         if (slot) {
-          if (i === remoteDarts.length + 1) slot.classList.add("active");
+          if (!preview.ended && i === remoteDarts.length + 1) slot.classList.add("active");
           else slot.classList.remove("active");
         }
       }
     }
     const total = remoteDarts.reduce((acc, d) => acc + d.score, 0);
     const totalEl = document.getElementById("rem-keypad-total");
-    if (totalEl) totalEl.textContent = total;
+    if (totalEl) {
+      if (preview.bust) totalEl.textContent = "BUST (0)";
+      else if (preview.won) totalEl.textContent = `${total} (CHECKOUT!)`;
+      else totalEl.textContent = total;
+    }
   }
 
   function resetRemoteKeypad() {
@@ -104,6 +128,7 @@ App.initRemote = function() {
 
   function handleKeypadTarget(target) {
     if (remoteDarts.length >= 3) return;
+    if (getRemoteKeypadPreviewState().ended) return;
     let mult = remoteMultiplier;
     let score = 0, isDouble = false, label = "";
 
@@ -120,6 +145,17 @@ App.initRemote = function() {
     remoteDarts.push({ target, multiplier: mult, score, isDouble, label });
     setRemoteMultiplier(1);
     updateKeypadSlots();
+
+    const preview = getRemoteKeypadPreviewState();
+    if (preview.ended && sync && currentState) {
+      sync.sendCamera({
+        visitKey: currentState.activeVisitKey,
+        visitEndedEarly: true,
+        bust: preview.bust,
+        legWon: preview.won,
+        dartsCount: remoteDarts.length
+      });
+    }
   }
 
   function evaluateBullOffState() {
@@ -173,11 +209,20 @@ App.initRemote = function() {
     const curPlayerName = isP1Turn ? state.player1 : state.player2;
     if (elTurnBadge) elTurnBadge.textContent = `${curPlayerName}'s Turn`;
 
-    // Double attempts bar visibility
+    // Double attempts and 1/2/3 darts selector bar visibility
     const activeScore = state.scores[state.currentTurn];
     const canFinish = typeof isFinishPossible === "function" ? isFinishPossible(activeScore, state.doubleOut) : (activeScore <= 170);
     if (elDoublePrompt) {
-      elDoublePrompt.style.display = (canFinish && state.doubleOut && state.trackDoubles) ? "flex" : "none";
+      if (activeScore <= 180) {
+        elDoublePrompt.style.display = "flex";
+        const showDblBtns = Boolean(canFinish && state.doubleOut && state.trackDoubles);
+        const lbl = elDoublePrompt.querySelector(".rem-dbl-label");
+        const btns = elDoublePrompt.querySelector(".rem-dbl-btns");
+        if (lbl) lbl.style.display = showDblBtns ? "" : "none";
+        if (btns) btns.style.display = showDblBtns ? "flex" : "none";
+      } else {
+        elDoublePrompt.style.display = "none";
+      }
     }
 
     // Bull-off overlay
@@ -208,8 +253,9 @@ App.initRemote = function() {
   // --- Remote actions dispatcher ---
   function submitScore(score, isBust = false) {
     if (!currentState || currentState.isFinished) return;
-    const num = isBust ? 0 : parseInt(score, 10);
-    if (isNaN(num) || num < 0 || num > 180) {
+    const enteredVal = parseInt(score, 10) || 0;
+    const num = isBust ? enteredVal : parseInt(score, 10);
+    if (!isBust && (isNaN(num) || num < 0 || num > 180)) {
       alert("Score must be between 0 and 180");
       return;
     }
@@ -218,16 +264,32 @@ App.initRemote = function() {
       return;
     }
 
+    const activeScore = currentState.scores[currentState.currentTurn];
+    const canFinish = typeof isFinishPossible === "function" ? isFinishPossible(activeScore, currentState.doubleOut) : (activeScore <= 170);
+    const remaining = activeScore - num;
+    if (!isBust && (remaining < 0 || (currentState.doubleOut && remaining === 1) || (remaining === 0 && !canFinish))) {
+      isBust = true;
+    }
+
+    let dCount = remoteDartsCount;
+    const isCheckout = !isBust && remaining === 0 && canFinish;
+    if ((isBust || isCheckout) && dCount === 3 && App.lastCameraCapturedDarts >= 1 && App.lastCameraCapturedDarts <= 2) {
+      dCount = App.lastCameraCapturedDarts;
+    }
+
     sync.sendAction({
       type: "VISIT",
-      score: num,
-      dartsCount: remoteDartsCount,
+      score: isBust ? 0 : num,
+      enteredScore: num,
+      dartsCount: dCount,
       doubleAttempts: remoteSelectedDoubleAttempts,
       bust: isBust
     });
 
     remoteNumVal = "";
     remoteSelectedDoubleAttempts = 0;
+    remoteDartsCount = 3;
+    if (elDartsCountSel) elDartsCountSel.value = "3";
     document.querySelectorAll(".rem-dbl-btn").forEach((b, idx) => {
       if (idx === 0) b.classList.add("selected");
       else b.classList.remove("selected");
@@ -457,5 +519,8 @@ App.initRemote = function() {
 
   initListeners();
   sync.onState(renderRemoteState);
+  sync.onCamera((payload) => {
+    if (App.updateCameraBadge) App.updateCameraBadge(payload);
+  });
   sync.request();
 };

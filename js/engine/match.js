@@ -43,6 +43,13 @@ class DartsMatch {
         return true;
       }
 
+      getActiveVisitKey() {
+        if (!this.currentLeg) return `${this.id}_L1_V1`;
+        const vNum = (this.currentLeg.visits[0] ? this.currentLeg.visits[0].length : 0) +
+                     (this.currentLeg.visits[1] ? this.currentLeg.visits[1].length : 0) + 1;
+        return `${this.id}_L${this.currentLegIndex}_V${vNum}`;
+      }
+
       getSuggestedCheckout(playerIndex) {
         const score = this.currentLeg.scores[playerIndex];
         return getCheckout(score, this.doubleOut);
@@ -124,6 +131,8 @@ class DartsMatch {
 
           finalDartsCount = thrown;
           actualDoubleAttempts = keypadDoubleAttempts;
+          dartBreakdown = dartBreakdown.slice(0, thrown);
+          score = totalPts;
           if (isBust) {
             finalScoreLeft = currentScore;
             visitScore = 0;
@@ -146,7 +155,9 @@ class DartsMatch {
                 isBust = true;
               } else if (remaining === 0) {
                 // Valid checkout must be in CHECKOUT_TABLE (<=170 and not a bogey number)
-                if (CHECKOUT_TABLE[currentScore]) {
+                const canFinish = (typeof isFinishPossible === "function") ? isFinishPossible(currentScore, true) :
+                  Boolean((typeof CHECKOUT_TABLE !== "undefined" ? CHECKOUT_TABLE : (typeof window !== "undefined" ? window.CHECKOUT_TABLE : null))?.[currentScore]);
+                if (canFinish) {
                   isWon = true;
                   actualDoubleHit = 1;
                   if (actualDoubleAttempts === 0) actualDoubleAttempts = 1;
@@ -186,14 +197,24 @@ class DartsMatch {
         }
         this.currentLeg.scores[pIdx] = finalScoreLeft;
 
+        const activeVisitKey = this.getActiveVisitKey();
+        const visitNumber = (this.currentLeg.visits[0] ? this.currentLeg.visits[0].length : 0) +
+                            (this.currentLeg.visits[1] ? this.currentLeg.visits[1].length : 0) + 1;
+
         const visitRecord = {
+          id: `v_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
+          visitKey: activeVisitKey,
+          legIndex: this.currentLegIndex,
+          visitNumber,
           playerIndex: pIdx,
           score: visitScore,
-          enteredScore: score,
+          enteredScore: Number(score) || 0,
           dartsCount: finalDartsCount,
           doubleAttempts: actualDoubleAttempts,
           doubleHit: actualDoubleHit,
           bust: isBust,
+          legWon: isWon,
+          matchWon: false,
           scoreBefore: currentScore,
           scoreLeft: finalScoreLeft,
           dartBreakdown
@@ -203,6 +224,7 @@ class DartsMatch {
 
         const historyEntry = {
           type: "visit",
+          visitKey: activeVisitKey,
           legIndex: this.currentLegIndex,
           turn: pIdx,
           visit: visitRecord,
@@ -228,6 +250,7 @@ class DartsMatch {
             else if (this.legsP2 > this.legsP1) this.winner = this.player2;
             else this.winner = "Draw";
             historyEntry.matchWon = true;
+            visitRecord.matchWon = true;
           } else {
             this.currentLegIndex++;
             this.initLeg();
@@ -314,6 +337,7 @@ class DartsMatch {
       undo() {
         if (this.history.length === 0) return false;
         const lastAction = this.history.pop();
+        this.lastUndoneVisitKey = lastAction.visitKey || (lastAction.visit ? lastAction.visit.visitKey : null);
 
         if (lastAction.matchWon) {
           this.isFinished = false;
@@ -434,6 +458,8 @@ class DartsMatch {
           trackDoubles: this.trackDoubles,
           currentTurn: this.currentTurn,
           currentLegIndex: this.currentLegIndex,
+          activeVisitKey: this.getActiveVisitKey(),
+          currentVisitNumber: this.currentLeg ? ((this.currentLeg.visits[0] ? this.currentLeg.visits[0].length : 0) + (this.currentLeg.visits[1] ? this.currentLeg.visits[1].length : 0) + 1) : 1,
           scores: [...this.currentLeg.scores],
           p1Checkout: this.getSuggestedCheckout(0),
           p2Checkout: this.getSuggestedCheckout(1),
@@ -446,6 +472,7 @@ class DartsMatch {
           isBullOffDue: (this.bullOffAfterRounds > 0 && !this.isFinished &&
                          this.currentLeg.visits[0].length >= this.bullOffAfterRounds &&
                          this.currentLeg.visits[1].length >= this.bullOffAfterRounds),
+          historyLength: this.history.length,
           lastVisit: this.history.length > 0 ? this.history[this.history.length - 1].visit : null,
           p1LastVisit: this.getLastPlayerVisit(0),
           p2LastVisit: this.getLastPlayerVisit(1)

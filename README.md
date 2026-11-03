@@ -21,6 +21,19 @@ Works anywhere: locally, offline, and hosted directly via **GitHub Pages**.
   - Direct Knockout Tree (Single-elimination bracket).
   - Mid-tournament live player statistics modal.
   - One-click CSV export of tournament statistics.
+- **Dartboard Camera & Dataset Capture**: Second QR code in **📱 Connect Phone** opens `?screen=camera` on a phone aimed at the board.
+  - Frame-difference detection: dart incoming (motion), frame settles, photo saved (`dart_1`..`dart_3`). Only motion inside the dashed guide circle counts, so fit the dartboard inside it. Large motion (>10% of the circle, hand pulling darts) is ignored.
+  - Photos upload instantly over Wi-Fi to the PC and are paired with the score entered on the PC or remote keypad. If upload fails, the photo downloads to the phone (`fallback_*.jpg`); use **Retry Upload** later.
+  - Handles busts (overthrow, 1-3 darts) and legs/matches won in 1 or 2 darts: extra frames are dropped, files tagged `_over{score}_BUST_{N}d` or `_WIN_{N}d`.
+  - Undo of a visit rolls back its dataset files and labels.
+  - Output: `photo_counter/captured_dataset/images/`, `labels.csv`, `labels.jsonl`.
+
+
+## Camera Usage
+1. Run `python3 server.py` (needs Python `cryptography` package to auto-generate a self-signed cert; without it the camera falls back to HTTP, where phone browsers may block camera access).
+2. On the PC click **📱 Connect Phone**, scan the **Camera** QR code. Camera needs HTTPS (port 8001): accept the self-signed certificate warning once.
+3. Mount the phone steady facing the board. Tune sensitivity, retrieval cutoff, and settle delay under **⚙️ Tuning**.
+4. Score as usual. Use **🔄 Reset Turn** on the camera to discard the current visit's photos.
 
 
 ## Local Usage

@@ -382,3 +382,133 @@ App.initModals = function() {
   document.getElementById("btn-close-stats-modal").addEventListener("click", () => document.getElementById("modal-stats").style.display = "none");
   document.getElementById("btn-modal-close-bottom").addEventListener("click", () => document.getElementById("modal-stats").style.display = "none");
 };
+
+App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, isCheckout, defaultDartsCount, onConfirm }) {
+  const modal = document.getElementById("modal-double-attempts");
+  if (!modal) {
+    if (onConfirm) onConfirm({ doubleAttempts: isCheckout ? 1 : 0, dartsCount: defaultDartsCount });
+    return;
+  }
+
+  const contextEl = document.getElementById("modal-double-context");
+  const subtitleEl = document.getElementById("modal-double-subtitle");
+  const inputEl = document.getElementById("modal-double-input");
+  const dartsCountSel = document.getElementById("modal-double-darts-count");
+  const btnGroup = document.getElementById("modal-double-btn-group");
+  const esc = App.escapeHtml || (s => s);
+
+  if (isCheckout) {
+    contextEl.innerHTML = `🎯 <strong>${esc(player)}</strong> checked out <strong>${score}</strong>!`;
+    subtitleEl.textContent = "How many darts were thrown at doubles to finish?";
+  } else if (isBust) {
+    contextEl.innerHTML = `⚠️ <strong>${esc(player)}</strong> busted from <strong>${currentScore}</strong>`;
+    subtitleEl.textContent = "How many darts were thrown at doubles before busting?";
+  } else {
+    contextEl.innerHTML = `🎯 <strong>${esc(player)}</strong> on <strong>${currentScore}</strong> (scored <strong>${score}</strong>)`;
+    subtitleEl.textContent = "How many darts were thrown at doubles in this visit?";
+  }
+
+  let recommendedDarts = defaultDartsCount || 3;
+  if (isCheckout) {
+    const canBe1Dart = (currentScore === 50 || (currentScore <= 40 && currentScore % 2 === 0));
+    const canBe2Darts = currentScore <= 110 && ![99, 102, 103, 105, 106, 108, 109].includes(currentScore);
+    recommendedDarts = canBe1Dart ? 1 : (canBe2Darts ? 2 : 3);
+  }
+  if (dartsCountSel) dartsCountSel.value = String(recommendedDarts);
+
+  const defaultAttempts = isCheckout ? 1 : 0;
+  if (inputEl) {
+    inputEl.value = defaultAttempts;
+    inputEl.min = isCheckout ? "1" : "0";
+    inputEl.max = "3";
+  }
+
+  const zeroBtn = btnGroup.querySelector('.modal-dbl-count-btn[data-count="0"]');
+  if (zeroBtn) {
+    zeroBtn.style.display = isCheckout ? "none" : "";
+  }
+
+  btnGroup.querySelectorAll(".modal-dbl-count-btn").forEach(b => {
+    const count = parseInt(b.dataset.count, 10);
+    if (count === defaultAttempts) {
+      b.className = "btn btn-primary btn-lg modal-dbl-count-btn";
+    } else {
+      b.className = "btn btn-secondary btn-lg modal-dbl-count-btn";
+    }
+  });
+
+  const closeModal = () => {
+    modal.style.display = "none";
+    window.removeEventListener("keydown", keyHandler);
+  };
+
+  const confirmAction = (doubleAttempts) => {
+    closeModal();
+    let finalDarts = dartsCountSel ? parseInt(dartsCountSel.value, 10) : defaultDartsCount;
+    if (isCheckout && finalDarts < doubleAttempts) {
+      finalDarts = doubleAttempts;
+    }
+    if (onConfirm) onConfirm({ doubleAttempts, dartsCount: finalDarts });
+  };
+
+  const keyHandler = (e) => {
+    if (modal.style.display !== "flex") return;
+    if (e.key === "Escape") {
+      closeModal();
+      const numInput = document.getElementById("input-numeric-score");
+      if (numInput) numInput.focus();
+      return;
+    }
+    if (e.key === "0" && !isCheckout) {
+      e.preventDefault();
+      confirmAction(0);
+    } else if (e.key === "1") {
+      e.preventDefault();
+      confirmAction(1);
+    } else if (e.key === "2") {
+      e.preventDefault();
+      confirmAction(2);
+    } else if (e.key === "3") {
+      e.preventDefault();
+      confirmAction(3);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const val = parseInt(inputEl.value, 10);
+      const safeVal = isNaN(val) ? defaultAttempts : Math.min(Math.max(val, isCheckout ? 1 : 0), 3);
+      confirmAction(safeVal);
+    }
+  };
+
+  window.addEventListener("keydown", keyHandler);
+
+  btnGroup.querySelectorAll(".modal-dbl-count-btn").forEach(b => {
+    b.onclick = () => {
+      const count = parseInt(b.dataset.count, 10);
+      confirmAction(count);
+    };
+  });
+
+  const submitBtn = document.getElementById("btn-modal-double-submit");
+  if (submitBtn) {
+    submitBtn.onclick = () => {
+      const val = parseInt(inputEl.value, 10);
+      const safeVal = isNaN(val) ? defaultAttempts : Math.min(Math.max(val, isCheckout ? 1 : 0), 3);
+      confirmAction(safeVal);
+    };
+  }
+
+  const closeBtn = document.getElementById("btn-close-double-modal");
+  if (closeBtn) {
+    closeBtn.onclick = () => {
+      closeModal();
+      const numInput = document.getElementById("input-numeric-score");
+      if (numInput) numInput.focus();
+    };
+  }
+
+  modal.style.display = "flex";
+  if (inputEl) {
+    inputEl.focus();
+    inputEl.select();
+  }
+};

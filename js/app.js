@@ -62,12 +62,36 @@ window.App = {
     const offlineNotice = document.getElementById("phone-connect-offline");
     const onlineContent = document.getElementById("phone-connect-online");
     const fileTip = document.getElementById("phone-file-protocol-tip");
+    const cameraTip = document.getElementById("phone-camera-tip");
+    const tabRemote = document.getElementById("tab-qr-remote");
+    const tabCamera = document.getElementById("tab-qr-camera");
 
-    function renderWithBase(base, data) {
+    let currentMode = "remote";
+    let cachedBase = "";
+    let cachedData = null;
+
+    function renderActiveTab() {
+      if (!cachedData) return;
+      const base = cachedBase;
+      const data = cachedData;
+
       if (offlineNotice) offlineNotice.style.display = "none";
       if (onlineContent) onlineContent.style.display = "block";
       if (fileTip) {
         fileTip.style.display = (window.location && window.location.protocol === "file:") ? "block" : "none";
+      }
+      if (cameraTip) {
+        cameraTip.style.display = (currentMode === "camera") ? "block" : "none";
+      }
+
+      if (tabRemote && tabCamera) {
+        if (currentMode === "remote") {
+          tabRemote.classList.add("active");
+          tabCamera.classList.remove("active");
+        } else {
+          tabCamera.classList.add("active");
+          tabRemote.classList.remove("active");
+        }
       }
 
       function setActiveUrl(url) {
@@ -81,7 +105,12 @@ window.App = {
         }
       }
 
-      const urls = data.urls || [`http://localhost:${data.port || 8000}/?screen=remote`];
+      let urls = [];
+      if (currentMode === "camera") {
+        urls = data.cameraUrls || (data.cameraHttpUrls || [`http://localhost:${data.port || 8000}/?screen=camera`]);
+      } else {
+        urls = data.urls || [`http://localhost:${data.port || 8000}/?screen=remote`];
+      }
       setActiveUrl(urls[0]);
 
       if (urlsContainer) {
@@ -113,10 +142,25 @@ window.App = {
       }
     }
 
+    if (tabRemote) {
+      tabRemote.onclick = () => {
+        currentMode = "remote";
+        renderActiveTab();
+      };
+    }
+    if (tabCamera) {
+      tabCamera.onclick = () => {
+        currentMode = "camera";
+        renderActiveTab();
+      };
+    }
+
     if (window.SyncHub && typeof window.SyncHub.discoverServer === "function") {
       window.SyncHub.discoverServer(true).then(base => {
         if (base !== null && window.SyncHub._serverInfo) {
-          renderWithBase(base, window.SyncHub._serverInfo);
+          cachedBase = base;
+          cachedData = window.SyncHub._serverInfo;
+          renderActiveTab();
         } else {
           if (onlineContent) onlineContent.style.display = "none";
           if (offlineNotice) offlineNotice.style.display = "block";
@@ -128,7 +172,11 @@ window.App = {
     } else {
       fetch("/api/info")
         .then(r => r.json())
-        .then(data => renderWithBase("", data))
+        .then(data => {
+          cachedBase = "";
+          cachedData = data;
+          renderActiveTab();
+        })
         .catch(() => {
           if (onlineContent) onlineContent.style.display = "none";
           if (offlineNotice) offlineNotice.style.display = "block";
@@ -248,10 +296,13 @@ window.App = {
   init: function() {
     const isSpectator = window.location.search.includes("screen=display") || window.location.hash === "#display";
     const isRemote = window.location.search.includes("screen=remote") || window.location.hash === "#remote";
+    const isCamera = window.location.search.includes("screen=camera") || window.location.hash === "#camera";
     if (isSpectator) {
       App.initSpectator();
     } else if (isRemote) {
       App.initRemote();
+    } else if (isCamera) {
+      App.initCamera();
     } else {
       App.sync = new SyncHub(true);
       App.initAppListeners();

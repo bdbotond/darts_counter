@@ -15,41 +15,81 @@ App.submitNumericScore = function(val, isBust = false) {
     return;
   }
 
-  const score = isBust ? 0 : parseInt(val, 10);
-  if (isNaN(score) || score < 0 || score > 180) {
+  const enteredVal = parseInt(val, 10) || 0;
+  const score = isBust ? enteredVal : parseInt(val, 10);
+  if (!isBust && (isNaN(score) || score < 0 || score > 180)) {
     alert("Score must be between 0 and 180");
     return;
   }
 
   const pIdx = match.currentTurn;
   const currentScore = match.currentLeg.scores[pIdx];
-  if (match.doubleOut && !isBust && (currentScore - score === 0) && !isFinishPossible(currentScore, true)) {
-    alert(`Bust! Cannot checkout from ${currentScore} on Double Out (maximum finish is 170).`);
-  } else if (!isBust && typeof isValidThreeDartScore === "function" && !isValidThreeDartScore(score)) {
+  const canFinish = isFinishPossible(currentScore, match.doubleOut);
+  const remaining = currentScore - score;
+
+  if (!isBust && typeof isValidThreeDartScore === "function" && !isValidThreeDartScore(score)) {
     alert(`Invalid score: ${score} cannot be scored with 3 darts.`);
     return;
   }
 
-  const dartsCount = parseInt(document.getElementById("numeric-darts-count").value, 10) || 3;
-  match.recordVisit({ score, dartsCount, doubleAttempts: selectedDoubleAttempts, bust: isBust });
+  // Detect overthrow bust (remaining < 0, remaining === 1 on doubleOut, or remaining === 0 on bogey number)
+  if (!isBust && (remaining < 0 || (match.doubleOut && remaining === 1) || (remaining === 0 && !canFinish))) {
+    isBust = true;
+  }
 
-  const numInput = document.getElementById("input-numeric-score");
-  numInput.value = "";
-  selectedDoubleAttempts = 0;
-  document.querySelectorAll(".double-count-btn").forEach((b, idx) => {
-    if (idx === 0) b.classList.add("selected");
-    else b.classList.remove("selected");
-  });
-  document.getElementById("numeric-darts-count").value = "3";
-  App.renderScorer();
+  const dartsSelEl = document.getElementById("numeric-darts-count");
+  let defaultDartsCount = parseInt(dartsSelEl ? dartsSelEl.value : "3", 10) || 3;
+  const isCheckout = !isBust && (remaining === 0) && canFinish;
 
-  const bullDue = match.bullOffAfterRounds > 0 &&
-    match.currentLeg.visits[0].length >= match.bullOffAfterRounds &&
-    match.currentLeg.visits[1].length >= match.bullOffAfterRounds;
-  if (!match.isFinished && !bullDue) {
-    numInput.focus();
+  // If visit ended in bust or checkout and user didn't manually change darts count from 3, use camera's captured dart count if 1 or 2
+  if ((isBust || isCheckout) && defaultDartsCount === 3 && App.lastCameraCapturedDarts >= 1 && App.lastCameraCapturedDarts <= 2) {
+    defaultDartsCount = App.lastCameraCapturedDarts;
+  }
+
+  const shouldPrompt = Boolean(match.trackDoubles && match.doubleOut && canFinish);
+
+  const executeVisit = (dblAttempts, dCount) => {
+    match.recordVisit({ score, dartsCount: dCount, doubleAttempts: dblAttempts, bust: isBust });
+    const lastVisit = match.history.length > 0 ? match.history[match.history.length - 1].visit : null;
+    if (lastVisit && App.commitVisitToDataset) {
+      App.commitVisitToDataset(lastVisit, match);
+    }
+
+    const numInput = document.getElementById("input-numeric-score");
+    numInput.value = "";
+    selectedDoubleAttempts = 0;
+    document.querySelectorAll(".double-count-btn").forEach((b, idx) => {
+      if (idx === 0) b.classList.add("selected");
+      else b.classList.remove("selected");
+    });
+    if (dartsSelEl) dartsSelEl.value = "3";
+    App.renderScorer();
+
+    const bullDue = match.bullOffAfterRounds > 0 &&
+      match.currentLeg.visits[0].length >= match.bullOffAfterRounds &&
+      match.currentLeg.visits[1].length >= match.bullOffAfterRounds;
+    if (!match.isFinished && !bullDue) {
+      numInput.focus();
+    } else {
+      numInput.blur();
+    }
+  };
+
+  if (shouldPrompt && typeof App.openDoubleAttemptsModal === "function") {
+    const playerName = pIdx === 0 ? match.player1 : match.player2;
+    App.openDoubleAttemptsModal({
+      player: playerName,
+      currentScore,
+      score: isBust ? 0 : score,
+      isBust,
+      isCheckout,
+      defaultDartsCount,
+      onConfirm: ({ doubleAttempts, dartsCount }) => {
+        executeVisit(doubleAttempts, dartsCount);
+      }
+    });
   } else {
-    numInput.blur();
+    executeVisit(selectedDoubleAttempts, defaultDartsCount);
   }
 };
 
@@ -103,6 +143,18 @@ App.handleDartInput = function(target) {
   App.keypadDarts.push({ target, multiplier: mult, score, isDouble, label });
   App.setMultiplier(1);
   App.updateKeypadSlots();
+
+  // If bust or checkout occurred in <3 darts, notify camera to disarm remaining darts for this visit
+  const preview = App.getKeypadPreviewState();
+  if (preview.ended && App.sync && App.activeMatch) {
+    App.sync.sendCamera({
+      visitKey: App.activeMatch.getActiveVisitKey(),
+      visitEndedEarly: true,
+      bust: preview.bust,
+      legWon: preview.won,
+      dartsCount: App.keypadDarts.length
+    });
+  }
 };
 
 App.updateKeypadSlots = function() {
@@ -231,6 +283,10 @@ App.initKeypad = function() {
     const total = App.keypadDarts.reduce((acc, d) => acc + d.score, 0);
     const doubleAttempts = App.keypadDarts.filter(d => d.isDouble).length;
     match.recordVisit({ score: total, dartsCount: App.keypadDarts.length, doubleAttempts, dartBreakdown: [...App.keypadDarts] });
+    const lastVisit = match.history.length > 0 ? match.history[match.history.length - 1].visit : null;
+    if (lastVisit && App.commitVisitToDataset) {
+      App.commitVisitToDataset(lastVisit, match);
+    }
     App.resetKeypad();
     App.renderScorer();
   });

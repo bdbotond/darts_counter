@@ -152,14 +152,44 @@ App.initCamera = function() {
     };
   }
 
-  // Frame difference calculation
+  // Circle mask: only pixels inside the on-screen guide circle count as motion.
+  // Maps the CSS circle to analysis pixels, accounting for object-fit: cover cropping.
+  let maskKey = "";
+  let mask = null;
+  let maskCount = procW * procH;
+  function updateMask() {
+    const guide = document.querySelector(".cam-overlay-guide");
+    const wrap = video.parentElement;
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!guide || !wrap || !vw || !vh) { mask = null; maskCount = procW * procH; maskKey = ""; return; }
+    const W = wrap.clientWidth, H = wrap.clientHeight, r = guide.offsetWidth / 2;
+    const key = `${vw}x${vh}_${W}x${H}_${r}`;
+    if (key === maskKey) return;
+    maskKey = key;
+    const s = Math.max(W / vw, H / vh);  // cover scale
+    const rx = (r / s) * (procW / vw);
+    const ry = (r / s) * (procH / vh);
+    mask = new Uint8Array(procW * procH);
+    maskCount = 0;
+    for (let y = 0; y < procH; y++) {
+      for (let x = 0; x < procW; x++) {
+        const dx = (x + 0.5 - procW / 2) / rx;
+        const dy = (y + 0.5 - procH / 2) / ry;
+        if (dx * dx + dy * dy <= 1) { mask[y * procW + x] = 1; maskCount++; }
+      }
+    }
+    if (maskCount === 0) { mask = null; maskCount = procW * procH; }
+  }
+
+  // Frame difference calculation (inside circle only)
   function computeDifference(currentData, previousData) {
+    updateMask();
     let diffPixels = 0;
-    const totalPixels = procW * procH;
     const curr = currentData.data;
     const prev = previousData.data;
 
-    for (let i = 0; i < curr.length; i += 4) {
+    for (let i = 0, p = 0; i < curr.length; i += 4, p++) {
+      if (mask && !mask[p]) continue;
       // Grayscale luminance
       const g1 = (curr[i] * 299 + curr[i + 1] * 587 + curr[i + 2] * 114) / 1000;
       const g2 = (prev[i] * 299 + prev[i + 1] * 587 + prev[i + 2] * 114) / 1000;
@@ -167,7 +197,7 @@ App.initCamera = function() {
         diffPixels++;
       }
     }
-    return diffPixels / totalPixels;
+    return diffPixels / maskCount;
   }
 
   // Main real-time frame processing loop
@@ -280,7 +310,7 @@ App.initCamera = function() {
     snapCanvas.height = video.videoHeight;
     snapCtx.drawImage(video, 0, 0, snapCanvas.width, snapCanvas.height);
 
-    const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
+    const ts = new Date().toISOString().replace(/[-:]/g, "").replace("T", "_").slice(0, 15);
     const dataUri = snapCanvas.toDataURL("image/jpeg", 0.88);
 
     dartCount = targetIndex;

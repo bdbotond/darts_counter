@@ -9,16 +9,326 @@ Usage:
 
 import sys
 import os
+import re
+import ssl
+import csv
 import json
 import time
+import base64
 import socket
 import queue
 import threading
+from datetime import datetime
 from urllib.parse import urlparse, parse_qs, unquote
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
+HTTPS_PORT = PORT + 1
 DIRECTORY = os.path.dirname(os.path.abspath(__file__))
+https_running = False
+
+# Dataset manager for staging, labeling, and saving dart photos
+class DatasetManager:
+    CSV_HEADER = [
+        "timestamp", "match_id", "leg", "visit", "player",
+        "dart_index", "darts_thrown", "dart_label", "dart_score", "dart_multiplier",
+        "visit_total", "entered_score", "is_bust", "outcome", "filename"
+    ]
+
+    def __init__(self, root_dir):
+        self.lock = threading.Lock()
+        self.base_dir = os.path.join(root_dir, "photo_counter", "captured_dataset")
+        self.images_dir = os.path.join(self.base_dir, "images")
+        self.csv_path = os.path.join(self.base_dir, "labels.csv")
+        self.jsonl_path = os.path.join(self.base_dir, "labels.jsonl")
+        self.tls_dir = os.path.join(self.base_dir, ".tls")
+        self.staged = {}
+        self.committed_info = {}
+        self.commit_history = {}
+        self.ensure_dirs()
+
+    def ensure_dirs(self):
+        os.makedirs(self.images_dir, exist_ok=True)
+        os.makedirs(self.tls_dir, exist_ok=True)
+        if not os.path.exists(self.csv_path):
+            with open(self.csv_path, "w", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                writer.writerow(self.CSV_HEADER)
+
+    @staticmethod
+    def _safe_int(val, default=0):
+        try:
+            return int(val) if val is not None and str(val).strip() != "" else default
+        except (ValueError, TypeError):
+            return default
+
+    def stage_capture(self, visit_key, match_id, leg_index, visit_number, dart_index, image_bytes, timestamp=None):
+        with self.lock:
+            ts = timestamp or datetime.now().strftime("%Y%m%d_%H%M%S")
+            dart_idx = self._safe_int(dart_index, 1)
+            if visit_key in self.committed_info:
+                info = self.committed_info[visit_key]
+                max_darts = self._safe_int(info.get("dartsCount"), 3)
+                if dart_idx > max_darts:
+                    return len(self.commit_history.get(visit_key, []))
+                sc_val = self._safe_int(info.get("score"), 0)
+                ent_val = self._safe_int(info.get("enteredScore"), sc_val)
+                saved_files = self._write_dart_file(
+                    ts, match_id or info.get("matchId", "match"),
+                    self._safe_int(leg_index or info.get("legIndex"), 1),
+                    self._safe_int(visit_number or info.get("visitNumber"), 1),
+                    info.get("player", ""),
+                    dart_idx,
+                    max_darts,
+                    image_bytes,
+                    sc_val,
+                    ent_val,
+                    info.get("bust", False),
+                    info.get("legWon", False),
+                    info.get("matchWon", False),
+                    info.get("dartBreakdown")
+                )
+                if visit_key not in self.commit_history:
+                    self.commit_history[visit_key] = []
+                self.commit_history[visit_key].extend(saved_files)
+                return len(self.commit_history[visit_key])
+
+            if visit_key not in self.staged:
+                self.staged[visit_key] = {}
+            self.staged[visit_key][dart_idx] = {
+                "image_bytes": image_bytes,
+                "timestamp": ts,
+                "match_id": match_id,
+                "leg_index": leg_index,
+                "visit_number": visit_number
+            }
+            return len(self.staged[visit_key])
+
+    def _write_dart_file(self, ts, match_id, leg, visit, player, dart_idx, darts_thrown, image_bytes, total_score, entered_score, is_bust, leg_won, match_won, dart_breakdown):
+        clean_match = re.sub(r"[^a-zA-Z0-9_-]", "", str(match_id or "match"))
+        d_label = f"d{dart_idx}"
+        d_score = entered_score if is_bust else total_score
+        d_mult = 1
+        dart_caused_bust = bool(is_bust) and (dart_idx == darts_thrown)
+
+        if dart_breakdown and isinstance(dart_breakdown, list) and len(dart_breakdown) >= dart_idx:
+            item = dart_breakdown[dart_idx - 1]
+            if isinstance(item, dict):
+                d_label = str(item.get("label", item.get("score", f"d{dart_idx}")))
+                d_score = item.get("score", d_score)
+                d_mult = item.get("multiplier", 1)
+        elif is_bust:
+            d_label = f"d{dart_idx}_over{entered_score}" if entered_score > 0 else f"d{dart_idx}_BUST"
+
+        clean_label = re.sub(r"[^a-zA-Z0-9_-]", "", d_label)
+        if match_won:
+            outcome = "MATCH_WIN"
+            outcome_tag = f"_WIN_{darts_thrown}d"
+        elif leg_won:
+            outcome = "LEG_WIN"
+            outcome_tag = f"_WIN_{darts_thrown}d"
+        elif is_bust:
+            outcome = "BUST"
+            over_tag = f"_over{entered_score}" if (entered_score > 0 and total_score == 0) else ""
+            outcome_tag = f"{over_tag}_BUST_{darts_thrown}d"
+        else:
+            outcome = "NORMAL"
+            outcome_tag = f"_{darts_thrown}d" if darts_thrown < 3 else ""
+
+        filename = f"{ts}_{clean_match}_L{leg}_V{int(visit):02d}_d{dart_idx}_{clean_label}_tot{total_score}{outcome_tag}.jpg"
+        filepath = os.path.join(self.images_dir, filename)
+        with open(filepath, "wb") as f:
+            f.write(image_bytes)
+
+        row = [
+            ts, clean_match, leg, visit, player,
+            dart_idx, darts_thrown, clean_label, d_score, d_mult,
+            total_score, entered_score, bool(is_bust), outcome, filename
+        ]
+        with open(self.csv_path, "a", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(row)
+
+        record = {
+            "timestamp": ts, "match_id": clean_match, "leg": leg, "visit": visit,
+            "player": player, "dart_index": dart_idx, "darts_thrown": darts_thrown,
+            "dart_label": clean_label, "dart_score": d_score, "dart_multiplier": d_mult,
+            "visit_total": total_score, "entered_score": entered_score,
+            "is_bust": bool(is_bust), "dart_caused_bust": dart_caused_bust,
+            "leg_won": bool(leg_won), "match_won": bool(match_won),
+            "outcome": outcome, "filename": filename
+        }
+        with open(self.jsonl_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+
+        return [filename]
+
+    def commit_visit(self, visit_key, match_id, leg_index, visit_number, player, score, entered_score=None, darts_count=3, bust=False, leg_won=False, match_won=False, dart_breakdown=None):
+        with self.lock:
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            if dart_breakdown and isinstance(dart_breakdown, list) and len(dart_breakdown) > 0:
+                effective_darts = min(max(len(dart_breakdown), 1), 3)
+            else:
+                effective_darts = min(max(self._safe_int(darts_count, 3), 1), 3)
+
+            score_val = self._safe_int(score, 0)
+            raw_entered = self._safe_int(entered_score, score_val)
+            leg_val = self._safe_int(leg_index, 1)
+            visit_val = self._safe_int(visit_number, 1)
+            self.committed_info[visit_key] = {
+                "matchId": match_id, "legIndex": leg_val, "visitNumber": visit_val,
+                "player": player, "score": score_val, "enteredScore": raw_entered,
+                "dartsCount": effective_darts, "bust": bool(bust),
+                "legWon": bool(leg_won), "matchWon": bool(match_won),
+                "dartBreakdown": dart_breakdown
+            }
+            saved_files = []
+            staged_darts = self.staged.pop(visit_key, {})
+            for dart_idx in sorted(staged_darts.keys()):
+                if dart_idx > effective_darts:
+                    continue
+                d = staged_darts[dart_idx]
+                files = self._write_dart_file(
+                    d.get("timestamp") or ts, match_id, leg_val, visit_val,
+                    player, dart_idx, effective_darts, d["image_bytes"],
+                    score_val, raw_entered, bust, leg_won, match_won, dart_breakdown
+                )
+                saved_files.extend(files)
+
+            self.commit_history[visit_key] = saved_files
+            return saved_files
+
+    def undo_visit(self, visit_key):
+        with self.lock:
+            files_to_remove = set(self.commit_history.pop(visit_key, []))
+            self.committed_info.pop(visit_key, None)
+            if not files_to_remove and visit_key:
+                m = re.match(r"^(.+)_L(\d+)_V(\d+)$", str(visit_key))
+                if m and os.path.exists(self.images_dir):
+                    clean_m = re.sub(r"[^a-zA-Z0-9_-]", "", m.group(1))
+                    token = f"_{clean_m}_L{int(m.group(2))}_V{int(m.group(3)):02d}_"
+                    files_to_remove = {fn for fn in os.listdir(self.images_dir) if token in fn}
+            if not files_to_remove:
+                return False
+
+            restored = {}
+            for fname in files_to_remove:
+                fpath = os.path.join(self.images_dir, fname)
+                if os.path.exists(fpath):
+                    try:
+                        with open(fpath, "rb") as f:
+                            img_bytes = f.read()
+                        m = re.search(r"_d([123])_", fname)
+                        idx = int(m.group(1)) if m else (len(restored) + 1)
+                        restored[idx] = {"image_bytes": img_bytes, "timestamp": "", "meta": {}}
+                        os.remove(fpath)
+                    except Exception:
+                        pass
+            if restored:
+                self.staged[visit_key] = restored
+
+            if os.path.exists(self.csv_path):
+                rows = []
+                with open(self.csv_path, "r", newline="", encoding="utf-8") as f:
+                    reader = csv.reader(f)
+                    for r in reader:
+                        if len(r) >= 12 and r[-1] in files_to_remove:
+                            continue
+                        rows.append(r)
+                tmp_csv = self.csv_path + ".tmp"
+                with open(tmp_csv, "w", newline="", encoding="utf-8") as f:
+                    writer = csv.writer(f)
+                    writer.writerows(rows)
+                os.replace(tmp_csv, self.csv_path)
+
+            if os.path.exists(self.jsonl_path):
+                lines = []
+                with open(self.jsonl_path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line_str = line.strip()
+                        if not line_str:
+                            continue
+                        try:
+                            obj = json.loads(line_str)
+                            if obj.get("filename") in files_to_remove:
+                                continue
+                            lines.append(line_str)
+                        except Exception:
+                            lines.append(line_str)
+                tmp_jsonl = self.jsonl_path + ".tmp"
+                with open(tmp_jsonl, "w", encoding="utf-8") as f:
+                    for line_str in lines:
+                        f.write(line_str + "\n")
+                os.replace(tmp_jsonl, self.jsonl_path)
+
+            return True
+
+    def get_staged_count(self, visit_key):
+        with self.lock:
+            if visit_key in self.staged:
+                return len(self.staged[visit_key])
+            if visit_key in self.commit_history:
+                return len(self.commit_history[visit_key])
+            return 0
+
+    def reset_visit(self, visit_key=None):
+        with self.lock:
+            if visit_key:
+                self.staged.pop(visit_key, None)
+            else:
+                self.staged.clear()
+
+dataset_mgr = DatasetManager(DIRECTORY)
+
+def ensure_tls_cert(tls_dir, ips):
+    cert_path = os.path.join(tls_dir, "cert.pem")
+    key_path = os.path.join(tls_dir, "key.pem")
+    if os.path.exists(cert_path) and os.path.exists(key_path):
+        return cert_path, key_path
+
+    try:
+        import datetime
+        import ipaddress
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "DartsCounterLocal")])
+        sans = [x509.DNSName("localhost"), x509.IPAddress(ipaddress.IPv4Address("127.0.0.1"))]
+        for ip in ips:
+            try:
+                sans.append(x509.IPAddress(ipaddress.IPv4Address(ip)))
+            except Exception:
+                pass
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=365))
+            .add_extension(x509.SubjectAlternativeName(sans), critical=False)
+            .sign(key, hashes.SHA256())
+        )
+
+        with open(key_path, "wb") as f:
+            f.write(key.private_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PrivateFormat.TraditionalOpenSSL,
+                encryption_algorithm=serialization.NoEncryption()
+            ))
+        with open(cert_path, "wb") as f:
+            f.write(cert.public_bytes(serialization.Encoding.PEM))
+
+        return cert_path, key_path
+    except Exception as e:
+        print(f"Notice: TLS certificate creation skipped ({e}). HTTPS camera server will be disabled.")
+        return None, None
 
 # Thread-safe event hub for SSE clients
 class EventHub:
@@ -393,6 +703,18 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=DIRECTORY, **kwargs)
 
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
+            self.close_connection = True
+
+    def handle(self):
+        try:
+            super().handle()
+        except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
+            pass
+
     def log_message(self, format, *args):
         # Suppress noisy SSE poll logs; keep startup and errors visible
         try:
@@ -421,10 +743,26 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
             ips = get_local_ip_addresses()
             info = {
                 "port": PORT,
+                "httpsPort": HTTPS_PORT if https_running else None,
                 "ips": ips,
-                "urls": [f"http://{ip}:{PORT}/?screen=remote" for ip in ips]
+                "urls": [f"http://{ip}:{PORT}/?screen=remote" for ip in ips],
+                "cameraUrls": [f"https://{ip}:{HTTPS_PORT}/?screen=camera" for ip in ips] if https_running else [f"http://{ip}:{PORT}/?screen=camera" for ip in ips],
+                "cameraHttpUrls": [f"http://{ip}:{PORT}/?screen=camera" for ip in ips]
             }
             body = json.dumps(info).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_cors_headers()
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if parsed.path == "/api/camera/state":
+            query = parse_qs(parsed.query)
+            vk = query.get("visitKey", [""])[0]
+            count = dataset_mgr.get_staged_count(vk)
+            body = json.dumps({"status": "ok", "visitKey": vk, "capturedDarts": count}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -513,6 +851,153 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                 self.wfile.write(err)
             return
 
+        if parsed.path == "/api/capture":
+            content_len = int(self.headers.get("Content-Length", 0))
+            body_bytes = self.rfile.read(content_len)
+            try:
+                data = json.loads(body_bytes.decode("utf-8"))
+                img_str = data.get("imageBase64", "")
+                if "," in img_str:
+                    img_str = img_str.split(",", 1)[1]
+                img_bytes = base64.b64decode(img_str)
+                vk = data.get("visitKey", "active_visit")
+                d_idx = int(data.get("dartIndex", 1))
+                cnt = dataset_mgr.stage_capture(
+                    visit_key=vk,
+                    match_id=data.get("matchId"),
+                    leg_index=data.get("legIndex", 1),
+                    visit_number=data.get("visitNumber", 1),
+                    dart_index=d_idx,
+                    image_bytes=img_bytes,
+                    timestamp=data.get("timestamp")
+                )
+                hub.broadcast({
+                    "type": "CAMERA_STATE",
+                    "payload": {"visitKey": vk, "dartIndex": d_idx, "capturedDarts": cnt}
+                })
+                resp = json.dumps({"status": "ok", "dartIndex": d_idx, "capturedDarts": cnt}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.send_cors_headers()
+                self.end_headers()
+                self.wfile.write(resp)
+            except Exception as e:
+                err = json.dumps({"status": "error", "message": str(e)}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err)))
+                self.send_cors_headers()
+                self.end_headers()
+                self.wfile.write(err)
+            return
+
+        if parsed.path == "/api/dataset/commit_visit":
+            content_len = int(self.headers.get("Content-Length", 0))
+            body_bytes = self.rfile.read(content_len)
+            try:
+                data = json.loads(body_bytes.decode("utf-8"))
+                vk = data.get("visitKey", "")
+                saved = dataset_mgr.commit_visit(
+                    visit_key=vk,
+                    match_id=data.get("matchId"),
+                    leg_index=data.get("legIndex", 1),
+                    visit_number=data.get("visitNumber", 1),
+                    player=data.get("player", ""),
+                    score=data.get("score", 0),
+                    bust=data.get("bust", False),
+                    dart_breakdown=data.get("dartBreakdown"),
+                    entered_score=data.get("enteredScore"),
+                    darts_count=data.get("dartsCount", 3),
+                    leg_won=data.get("legWon", False),
+                    match_won=data.get("matchWon", False)
+                )
+                hub.broadcast({
+                    "type": "CAMERA_STATE",
+                    "payload": {
+                        "visitKey": vk,
+                        "capturedDarts": 0,
+                        "committed": True,
+                        "savedFiles": saved,
+                        "bust": bool(data.get("bust")),
+                        "legWon": bool(data.get("legWon")),
+                        "matchWon": bool(data.get("matchWon")),
+                        "dartsCount": data.get("dartsCount", 3)
+                    }
+                })
+                resp = json.dumps({"status": "ok", "savedCount": len(saved), "files": saved}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.send_cors_headers()
+                self.end_headers()
+                self.wfile.write(resp)
+            except Exception as e:
+                err = json.dumps({"status": "error", "message": str(e)}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err)))
+                self.send_cors_headers()
+                self.end_headers()
+                self.wfile.write(err)
+            return
+
+        if parsed.path == "/api/dataset/undo_visit":
+            content_len = int(self.headers.get("Content-Length", 0))
+            body_bytes = self.rfile.read(content_len)
+            try:
+                data = json.loads(body_bytes.decode("utf-8"))
+                vk = data.get("visitKey", "")
+                ok = dataset_mgr.undo_visit(vk)
+                hub.broadcast({
+                    "type": "CAMERA_STATE",
+                    "payload": {"visitKey": vk, "capturedDarts": dataset_mgr.get_staged_count(vk), "undone": True}
+                })
+                resp = json.dumps({"status": "ok", "undone": ok}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.send_cors_headers()
+                self.end_headers()
+                self.wfile.write(resp)
+            except Exception as e:
+                err = json.dumps({"status": "error", "message": str(e)}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err)))
+                self.send_cors_headers()
+                self.end_headers()
+                self.wfile.write(err)
+            return
+
+        if parsed.path == "/api/camera/reset":
+            content_len = int(self.headers.get("Content-Length", 0))
+            body_bytes = self.rfile.read(content_len) if content_len > 0 else b"{}"
+            try:
+                data = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
+                vk = data.get("visitKey")
+                dataset_mgr.reset_visit(vk)
+                hub.broadcast({
+                    "type": "CAMERA_STATE",
+                    "payload": {"visitKey": vk, "capturedDarts": 0, "reset": True}
+                })
+                resp = json.dumps({"status": "ok"}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.send_cors_headers()
+                self.end_headers()
+                self.wfile.write(resp)
+            except Exception as e:
+                err = json.dumps({"status": "error", "message": str(e)}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err)))
+                self.send_cors_headers()
+                self.end_headers()
+                self.wfile.write(err)
+            return
+
         self.send_response(404)
         self.end_headers()
 
@@ -536,23 +1021,41 @@ def run_server():
     primary_ip = ips[0]
     remote_url = f"http://{primary_ip}:{PORT}/?screen=remote"
 
+    # Start HTTPS companion server for mobile camera access
+    global https_running
+    cert_path, key_path = ensure_tls_cert(dataset_mgr.tls_dir, ips)
+    https_server = None
+    if cert_path and key_path:
+        try:
+            https_address = ("0.0.0.0", HTTPS_PORT)
+            https_server = ThreadingHTTPServer(https_address, DartsHTTPRequestHandler)
+            ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ssl_ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
+            https_server.socket = ssl_ctx.wrap_socket(https_server.socket, server_side=True)
+            https_running = True
+            threading.Thread(target=https_server.serve_forever, daemon=True).start()
+        except Exception as e:
+            print(f"Notice: HTTPS companion server on port {HTTPS_PORT} not started ({e})")
+
+    camera_url = f"https://{primary_ip}:{HTTPS_PORT}/?screen=camera" if https_running else f"http://{primary_ip}:{PORT}/?screen=camera"
+
     print("\n" + "=" * 60)
     print("🎯 Darts Counter Local Network Server Running")
     print("=" * 60)
     print(f"🖥️  Main Host UI:      http://localhost:{PORT}")
     print(f"📺  TV Spectator:       http://localhost:{PORT}/?screen=display")
     print("-" * 60)
-    print("📱 Scan QR code with phone camera to connect directly:")
+    print(f"📱 Remote Scorer QR:  {remote_url}")
     try:
         print(MiniQR.to_ascii(remote_url))
     except Exception:
         pass
     print("-" * 60)
-    print(f"📱 Primary Phone Link: {remote_url}")
-    if len(ips) > 1:
-        print("   Other available network interfaces:")
-        for ip in ips[1:]:
-            print(f"   • http://{ip}:{PORT}/?screen=remote")
+    print(f"📷 Dartboard Camera:  {camera_url}")
+    try:
+        print(MiniQR.to_ascii(camera_url))
+    except Exception:
+        pass
     print("=" * 60 + "\n")
 
     try:
@@ -560,6 +1063,8 @@ def run_server():
     except KeyboardInterrupt:
         print("\nShutting down server...")
         httpd.server_close()
+        if https_server:
+            https_server.server_close()
 
 if __name__ == "__main__":
     run_server()
