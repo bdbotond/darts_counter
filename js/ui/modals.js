@@ -70,6 +70,8 @@ App.launchTournamentFixture = function(matchId) {
   if (!App.activeTournament) return;
   const match = App.activeTournament.findMatch(matchId);
   if (!match) return;
+  if (match.stage === "group" && App.activeTournament.status !== "groups") return;
+  if (!match.player1 || !match.player2 || match.player1 === "BYE" || match.player2 === "BYE") return;
 
   App.pendingTournamentMatch = match;
   const ms = App.activeTournament.matchSettings || {};
@@ -190,25 +192,183 @@ App.resolveBullOffWinner = function(winnerIndex, decideEntireMatch = false) {
   App.renderScorer();
 };
 
-App.openMidTournamentStats = function() {
+App.openMidTournamentStats = function(focusMatchId = null) {
   if (!App.activeTournament) return;
+  const targetMatchId = typeof focusMatchId === "string" ? focusMatchId : null;
+  const esc = App.escapeHtml;
+
+  // 1. Player Overview table
   const stats = App.activeTournament.getOverallPlayerStats();
   const tbody = document.getElementById("tbody-player-stats");
   tbody.innerHTML = "";
   const frag = document.createDocumentFragment();
   stats.forEach(s => {
     const tr = document.createElement("tr");
+    const diffStr = s.legDiff > 0 ? `+${s.legDiff}` : `${s.legDiff}`;
     tr.innerHTML = `
-      <td><strong>${App.escapeHtml(s.player)}</strong></td>
-      <td>${s.matchesPlayed}</td><td>${s.matchesWon}</td><td>${s.matchesLost}</td>
-      <td>${s.winPct}%</td><td>${s.legsWon} - ${s.legsLost}</td>
-      <td><strong>${s.threeDartAvg}</strong></td><td>${s.checkoutPct}%</td>
-      <td>${s.doubleHits} / ${s.doubleAttempts}</td><td>${s.count180}</td>
-      <td>${s.count140}</td><td>${s.count100}</td><td>${s.highestCheckout || "-"}</td>
+      <td><strong>${esc(s.player)}</strong></td>
+      <td>${s.matchesPlayed}</td>
+      <td>${s.matchesWon} / ${s.matchesDrawn || 0} / ${s.matchesLost}</td>
+      <td>${s.winPct}%</td>
+      <td>${s.legsWon}-${s.legsLost} <span style="color:var(--text-muted);font-size:0.8em;">(${diffStr})</span></td>
+      <td><strong>${s.threeDartAvg}</strong></td>
+      <td>${s.first9Avg || "-"}</td>
+      <td>${s.checkoutPct}%</td>
+      <td>${s.doubleHits}/${s.doubleAttempts}</td>
+      <td>${s.count180}/${s.count140}/${s.count100}/${s.count60 || 0}</td>
+      <td>${s.highestVisit || "-"}</td>
+      <td>${s.highestCheckout || "-"}</td>
+      <td>${s.bestLegDarts ? s.bestLegDarts + "d" : "-"}</td>
+      <td>${s.bustCount || 0}</td>
     `;
     frag.appendChild(tr);
   });
   tbody.appendChild(frag);
+
+  // 2. Match-by-Match view
+  const matches = App.activeTournament.getPerMatchStats();
+  const listEl = document.getElementById("stats-match-list");
+  const detailEl = document.getElementById("stats-match-detail");
+
+  let selectedId = (targetMatchId && matches.some(m => m.matchId === targetMatchId))
+    ? targetMatchId
+    : (matches.length > 0 ? matches[matches.length - 1].matchId : null);
+
+  function renderMatchDetail(matchId) {
+    selectedId = matchId;
+    if (listEl) {
+      listEl.querySelectorAll(".stats-match-item").forEach(el => {
+        el.classList.toggle("active", el.dataset.matchId === matchId);
+      });
+    }
+    if (!detailEl) return;
+    const m = matches.find(x => x.matchId === matchId);
+    if (!m) {
+      detailEl.innerHTML = `<div class="lineplot-empty">No completed matches recorded yet. Play a match to inspect per-match stats and throws.</div>`;
+      return;
+    }
+    const s1 = m.p1Stats || {};
+    const s2 = m.p2Stats || {};
+    const rows = [
+      ["Legs Won", m.legsP1, m.legsP2],
+      ["3-Dart Average", s1.threeDartAvg || 0, s2.threeDartAvg || 0],
+      ["First-9 Average", s1.first9Avg || "-", s2.first9Avg || "-"],
+      ["Checkout %", `${s1.checkoutPct || 0}%`, `${s2.checkoutPct || 0}%`],
+      ["Doubles (Hit / Att)", `${s1.doubleHits || 0} / ${s1.doubleAttempts || 0}`, `${s2.doubleHits || 0} / ${s2.doubleAttempts || 0}`],
+      ["180 / 140+ / 100+ / 60+", `${s1.count180 || 0} / ${s1.count140 || 0} / ${s1.count100 || 0} / ${s1.count60 || 0}`, `${s2.count180 || 0} / ${s2.count140 || 0} / ${s2.count100 || 0} / ${s2.count60 || 0}`],
+      ["Highest Visit", s1.highestVisit || "-", s2.highestVisit || "-"],
+      ["Highest Checkout", s1.highestCheckout || "-", s2.highestCheckout || "-"],
+      ["Best Leg (Darts)", s1.bestLegDarts ? `${s1.bestLegDarts}d` : "-", s2.bestLegDarts ? `${s2.bestLegDarts}d` : "-"],
+      ["Busts", s1.bustCount || 0, s2.bustCount || 0],
+      ["Total Darts Thrown", s1.totalDarts || 0, s2.totalDarts || 0]
+    ];
+
+    const throwsHtml = m.throws.length > 0
+      ? `<div class="throws-log-wrap">
+          <table class="stats-table">
+            <thead>
+              <tr><th>Leg</th><th>Visit</th><th>Player</th><th>Score</th><th>Rem</th><th>Darts</th><th>Dbl</th><th>Detail</th></tr>
+            </thead>
+            <tbody>
+              ${m.throws.map(t => {
+                const detail = Array.isArray(t.dartBreakdown) ? t.dartBreakdown.map(d => d.label).join(" ") : "";
+                const scoreCell = t.bust
+                  ? `<span style="color:var(--accent-red);font-weight:700;">BUST</span>`
+                  : (t.legWon ? `<strong style="color:var(--accent-gold);">${t.score} 🏆</strong>` : `<strong>${t.score}</strong>`);
+                return `<tr>
+                  <td>L${t.legIndex}</td>
+                  <td>#${t.visitNumber}</td>
+                  <td>${esc(t.player)}</td>
+                  <td>${scoreCell}</td>
+                  <td>${t.scoreLeft}</td>
+                  <td>${t.dartsCount}</td>
+                  <td>${t.doubleHit || 0}/${t.doubleAttempts || 0}</td>
+                  <td style="color:var(--text-muted);font-size:0.8rem;">${esc(detail || "-")}</td>
+                </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>`
+      : `<div class="lineplot-empty" style="margin-top:0.75rem;">No individual throws saved for this match (manual entry).</div>`;
+
+    detailEl.innerHTML = `
+      <div class="stats-match-header">
+        <div>
+          <span class="group-badge">${esc(m.stageName)}</span>
+          <strong style="margin-left:0.5rem;font-size:1.05rem;">${esc(m.player1)} ${m.legsP1} - ${m.legsP2} ${esc(m.player2)}</strong>
+        </div>
+        <div style="font-size:0.8rem;color:var(--text-muted);">
+          ${m.startingScore} ${m.doubleOut ? "Double Out" : "Single Out"} • Winner: <strong style="color:var(--accent-gold);">${esc(m.winner || "-")}</strong>
+        </div>
+      </div>
+      <div class="table-wrap" style="margin-bottom:1rem;">
+        <table class="stats-table">
+          <thead>
+            <tr>
+              <th style="width:36%;color:#e3b341;">${esc(m.player1)}</th>
+              <th style="text-align:center;">Metric</th>
+              <th style="width:36%;text-align:right;color:#2ea043;">${esc(m.player2)}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map(([label, v1, v2]) => `
+              <tr>
+                <td><strong>${esc(v1)}</strong></td>
+                <td style="text-align:center;color:var(--text-muted);font-size:0.85rem;">${esc(label)}</td>
+                <td style="text-align:right;"><strong>${esc(v2)}</strong></td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+      <div id="stats-match-chart"></div>
+      <h4 style="margin:1rem 0 0.5rem;font-size:0.9rem;color:var(--text-muted);">Saved Throws (${m.throws.length} visits)</h4>
+      ${throwsHtml}
+    `;
+
+    const chartBox = document.getElementById("stats-match-chart");
+    if (chartBox && App.renderMatchLinePlot) {
+      App.renderMatchLinePlot(chartBox, m);
+    }
+  }
+
+  if (listEl) {
+    listEl.innerHTML = "";
+    if (matches.length === 0) {
+      listEl.innerHTML = `<div style="padding:0.75rem;color:var(--text-muted);font-size:0.85rem;">No completed matches yet.</div>`;
+    } else {
+      matches.forEach(m => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "stats-match-item" + (m.matchId === selectedId ? " active" : "");
+        btn.dataset.matchId = m.matchId;
+        btn.innerHTML = `
+          <div style="font-size:0.72rem;color:var(--text-muted);">${esc(m.stageName)} • ${m.throws.length} throws</div>
+          <div style="font-weight:700;font-size:0.88rem;">${esc(m.player1)} <span style="color:var(--accent-gold);">${m.legsP1}-${m.legsP2}</span> ${esc(m.player2)}</div>
+        `;
+        btn.addEventListener("click", () => renderMatchDetail(m.matchId));
+        listEl.appendChild(btn);
+      });
+    }
+  }
+  renderMatchDetail(selectedId);
+
+  // Switch active tab
+  const tabPlayers = document.getElementById("tab-stats-players");
+  const tabMatches = document.getElementById("tab-stats-matches");
+  const panelPlayers = document.getElementById("panel-stats-players");
+  const panelMatches = document.getElementById("panel-stats-matches");
+  const setTab = (mode) => {
+    const isMatches = mode === "matches";
+    if (tabPlayers) tabPlayers.classList.toggle("active", !isMatches);
+    if (tabMatches) tabMatches.classList.toggle("active", isMatches);
+    if (panelPlayers) panelPlayers.style.display = isMatches ? "none" : "block";
+    if (panelMatches) panelMatches.style.display = isMatches ? "block" : "none";
+  };
+  if (tabPlayers) tabPlayers.onclick = () => setTab("players");
+  if (tabMatches) tabMatches.onclick = () => setTab("matches");
+  setTab(targetMatchId ? "matches" : "players");
+
   document.getElementById("modal-stats").style.display = "flex";
 };
 

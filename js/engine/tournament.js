@@ -28,6 +28,35 @@
         this.status = "setup";
       }
 
+      static fromJSON(data) {
+        if (!data || typeof data !== "object") return null;
+        if (!Array.isArray(data.players) || data.players.length < 2) return null;
+        if (typeof data.status !== "string" || data.status === "setup") return null;
+
+        const t = new Tournament();
+        Object.assign(t, data);
+        t.players = [...data.players];
+        t.matchSettings = {
+          startingScore: 501,
+          legsToWin: 3,
+          doubleOut: true,
+          trackDoubles: true,
+          bullOffAfterRounds: 0,
+          ...(data.matchSettings && typeof data.matchSettings === "object" ? data.matchSettings : {})
+        };
+        t.repechageConfig = {
+          enabled: Boolean(data.repechageConfig && data.repechageConfig.enabled)
+        };
+        t.groups = Array.isArray(data.groups) ? data.groups : [];
+        t.knockoutRounds = Array.isArray(data.knockoutRounds) ? data.knockoutRounds : [];
+        t.repechageRounds = Array.isArray(data.repechageRounds) ? data.repechageRounds : [];
+        t.bronzeMatch = (data.bronzeMatch && typeof data.bronzeMatch === "object") ? data.bronzeMatch : null;
+        t.matchStatsRegistry = (data.matchStatsRegistry && typeof data.matchStatsRegistry === "object" && !Array.isArray(data.matchStatsRegistry))
+          ? data.matchStatsRegistry
+          : {};
+        return t;
+      }
+
       start() {
         if (this.players.length < 2) return false;
         if (this.format === "groups") {
@@ -725,10 +754,26 @@
         return this.allMatches().find(m => m.id === matchId) || null;
       }
 
-      recordMatchResult(matchId, { winner, legsP1, legsP2, p1Stats, p2Stats }) {
-        this.matchStatsRegistry[matchId] = { winner, legsP1, legsP2, p1Stats, p2Stats, timestamp: Date.now() };
-
+      recordMatchResult(matchId, { winner, legsP1, legsP2, p1Stats, p2Stats, throws, startingScore, doubleOut }) {
         const match = this.findMatch(matchId);
+        const ms = this.matchSettings || {};
+        this.matchStatsRegistry[matchId] = {
+          matchId,
+          stage: match ? (match.stage || "group") : "match",
+          stageName: match ? (match.stageName || match.groupId || "Match") : "Match",
+          player1: match ? match.player1 : (p1Stats && p1Stats.name) || "Player 1",
+          player2: match ? match.player2 : (p2Stats && p2Stats.name) || "Player 2",
+          startingScore: startingScore || ms.startingScore || 501,
+          doubleOut: doubleOut !== undefined ? Boolean(doubleOut) : (ms.doubleOut !== false),
+          winner,
+          legsP1,
+          legsP2,
+          p1Stats,
+          p2Stats,
+          throws: Array.isArray(throws) ? throws : [],
+          timestamp: Date.now()
+        };
+
         if (match) {
           match.winner = winner;
           match.legsP1 = legsP1;
@@ -784,8 +829,13 @@
         if (this.matchStatsRegistry && typeof this.matchStatsRegistry === "object") {
           Object.values(this.matchStatsRegistry).forEach(reg => {
             if (reg.winner === oldName) reg.winner = trimmedNew;
+            if (reg.player1 === oldName) reg.player1 = trimmedNew;
+            if (reg.player2 === oldName) reg.player2 = trimmedNew;
             if (reg.p1Stats && reg.p1Stats.name === oldName) reg.p1Stats.name = trimmedNew;
             if (reg.p2Stats && reg.p2Stats.name === oldName) reg.p2Stats.name = trimmedNew;
+            if (Array.isArray(reg.throws)) {
+              reg.throws.forEach(t => { if (t.player === oldName) t.player = trimmedNew; });
+            }
           });
         }
 
@@ -797,10 +847,12 @@
         const initPlayer = (name) => {
           if (!statsMap[name]) {
             statsMap[name] = {
-              player: name, matchesPlayed: 0, matchesWon: 0, matchesLost: 0,
+              player: name, matchesPlayed: 0, matchesWon: 0, matchesDrawn: 0, matchesLost: 0,
               legsWon: 0, legsLost: 0, totalScore: 0, totalDarts: 0,
-              doubleAttempts: 0, doubleHits: 0, count180: 0, count140: 0, count100: 0,
-              highestCheckout: 0
+              doubleAttempts: 0, doubleHits: 0,
+              count180: 0, count140: 0, count100: 0, count60: 0,
+              highestVisit: 0, highestCheckout: 0, bestLegDarts: 0, bustCount: 0,
+              _f9WeightedSum: 0, _f9Weight: 0
             };
           }
           return statsMap[name];
@@ -815,7 +867,8 @@
               const p = initPlayer(st.name);
               p.matchesPlayed++;
               if (winner === st.name) p.matchesWon++;
-              else if (winner && winner !== "Draw") p.matchesLost++;
+              else if (winner === "Draw") p.matchesDrawn++;
+              else if (winner) p.matchesLost++;
               p.legsWon += (st.legsWon || 0);
               p.legsLost += (st.legsLost || 0);
               p.totalScore += (st.totalScore || 0);
@@ -825,31 +878,185 @@
               p.count180 += (st.count180 || 0);
               p.count140 += (st.count140 || 0);
               p.count100 += (st.count100 || 0);
-              if (st.highestCheckout > p.highestCheckout) p.highestCheckout = st.highestCheckout;
+              p.count60 += (st.count60 || 0);
+              p.bustCount += (st.bustCount || 0);
+              if ((st.highestVisit || 0) > p.highestVisit) p.highestVisit = st.highestVisit;
+              if ((st.highestCheckout || 0) > p.highestCheckout) p.highestCheckout = st.highestCheckout;
+              if (st.bestLegDarts > 0 && (p.bestLegDarts === 0 || st.bestLegDarts < p.bestLegDarts)) {
+                p.bestLegDarts = st.bestLegDarts;
+              }
+              const legsPlayed = (st.legsWon || 0) + (st.legsLost || 0);
+              if ((st.first9Avg || 0) > 0 && legsPlayed > 0) {
+                p._f9WeightedSum += st.first9Avg * legsPlayed;
+                p._f9Weight += legsPlayed;
+              }
             }
           });
         });
 
         return Object.values(statsMap).map(p => {
           const threeDartAvg = p.totalDarts > 0 ? (p.totalScore / p.totalDarts) * 3 : 0;
+          const first9Avg = p._f9Weight > 0 ? (p._f9WeightedSum / p._f9Weight) : 0;
           const checkoutPct = p.doubleAttempts > 0 ? (p.doubleHits / p.doubleAttempts) * 100 : 0;
           const winPct = p.matchesPlayed > 0 ? (p.matchesWon / p.matchesPlayed) * 100 : 0;
+          const totalLegs = p.legsWon + p.legsLost;
+          const avgDartsPerLeg = totalLegs > 0 ? (p.totalDarts / totalLegs) : 0;
+          const { _f9WeightedSum, _f9Weight, ...rest } = p;
           return {
-            ...p,
+            ...rest,
+            legDiff: p.legsWon - p.legsLost,
             threeDartAvg: Number(threeDartAvg.toFixed(2)),
+            first9Avg: Number(first9Avg.toFixed(2)),
             checkoutPct: Number(checkoutPct.toFixed(1)),
-            winPct: Number(winPct.toFixed(1))
+            winPct: Number(winPct.toFixed(1)),
+            avgDartsPerLeg: Number(avgDartsPerLeg.toFixed(1))
           };
         }).sort((a, b) => b.threeDartAvg - a.threeDartAvg);
       }
 
-      exportCSV() {
+      getPerMatchStats() {
+        const regMap = this.matchStatsRegistry || {};
+        return Object.entries(regMap).map(([matchId, reg]) => {
+          const m = this.findMatch(matchId);
+          const p1Name = reg.player1 || (m && m.player1) || (reg.p1Stats && reg.p1Stats.name) || "Player 1";
+          const p2Name = reg.player2 || (m && m.player2) || (reg.p2Stats && reg.p2Stats.name) || "Player 2";
+          const stage = reg.stage || (m && m.stage) || "match";
+          const stageName = reg.stageName || (m && m.stageName) || (m && m.groupId ? `Group ${m.groupId}` : "Match");
+          return {
+            matchId,
+            stage,
+            stageName,
+            timestamp: reg.timestamp || 0,
+            player1: p1Name,
+            player2: p2Name,
+            legsP1: reg.legsP1 || 0,
+            legsP2: reg.legsP2 || 0,
+            winner: reg.winner || "",
+            startingScore: reg.startingScore || (this.matchSettings && this.matchSettings.startingScore) || 501,
+            doubleOut: reg.doubleOut !== undefined ? Boolean(reg.doubleOut) : true,
+            p1Stats: reg.p1Stats || { name: p1Name },
+            p2Stats: reg.p2Stats || { name: p2Name },
+            throws: Array.isArray(reg.throws) ? reg.throws : []
+          };
+        }).sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+      }
+
+      _buildExportTables() {
         const stats = this.getOverallPlayerStats();
-        const headers = ["Player", "Matches Played", "Matches Won", "Matches Lost", "Win %", "Legs Won", "Legs Lost", "3-Dart Avg", "Checkout %", "Doubles Hit", "Doubles Attempted", "180s", "140+", "100+", "Highest Checkout", "Total Darts"];
-        const rows = stats.map(s => [
-          `"${s.player.replace(/"/g, '""')}"`, s.matchesPlayed, s.matchesWon, s.matchesLost, s.winPct + "%", s.legsWon, s.legsLost, s.threeDartAvg, s.checkoutPct + "%", s.doubleHits, s.doubleAttempts, s.count180, s.count140, s.count100, s.highestCheckout, s.totalDarts
+        const matches = this.getPerMatchStats();
+
+        const playerHeaders = [
+          "Player", "Matches Played", "Won", "Drawn", "Lost", "Win %",
+          "Legs Won", "Legs Lost", "Leg Diff", "3-Dart Avg", "First-9 Avg",
+          "Checkout %", "Doubles Hit", "Doubles Attempted",
+          "180s", "140+", "100+", "60+",
+          "Highest Visit", "Highest Checkout", "Best Leg (Darts)", "Busts",
+          "Avg Darts/Leg", "Total Score", "Total Darts"
+        ];
+        const playerRows = stats.map(s => [
+          s.player, s.matchesPlayed, s.matchesWon, s.matchesDrawn, s.matchesLost, s.winPct + "%",
+          s.legsWon, s.legsLost, s.legDiff, s.threeDartAvg, s.first9Avg,
+          s.checkoutPct + "%", s.doubleHits, s.doubleAttempts,
+          s.count180, s.count140, s.count100, s.count60,
+          s.highestVisit, s.highestCheckout, s.bestLegDarts || "-", s.bustCount,
+          s.avgDartsPerLeg, s.totalScore, s.totalDarts
         ]);
-        return [headers.join(","), ...rows.map(r => r.join(","))].join("\r\n");
+
+        const matchHeaders = [
+          "Match ID", "Stage", "Played At", "Player 1", "Player 2", "Score (Legs)", "Winner",
+          "Start Score", "Finish Mode",
+          "P1 3-Dart Avg", "P2 3-Dart Avg", "P1 First-9 Avg", "P2 First-9 Avg",
+          "P1 Checkout %", "P2 Checkout %", "P1 Doubles (H/A)", "P2 Doubles (H/A)",
+          "P1 High Visit", "P2 High Visit", "P1 High Out", "P2 High Out",
+          "P1 Best Leg", "P2 Best Leg",
+          "P1 180/140+/100+/60+", "P2 180/140+/100+/60+",
+          "P1 Busts", "P2 Busts", "P1 Darts", "P2 Darts", "Throws Recorded"
+        ];
+        const matchRows = matches.map(m => {
+          const s1 = m.p1Stats || {};
+          const s2 = m.p2Stats || {};
+          const ts = m.timestamp ? new Date(m.timestamp).toISOString() : "";
+          const tons = (s) => `${s.count180 || 0}/${s.count140 || 0}/${s.count100 || 0}/${s.count60 || 0}`;
+          return [
+            m.matchId, m.stageName, ts, m.player1, m.player2, `${m.legsP1} - ${m.legsP2}`, m.winner,
+            m.startingScore, m.doubleOut ? "Double Out" : "Single Out",
+            s1.threeDartAvg || 0, s2.threeDartAvg || 0, s1.first9Avg || 0, s2.first9Avg || 0,
+            (s1.checkoutPct || 0) + "%", (s2.checkoutPct || 0) + "%",
+            `${s1.doubleHits || 0}/${s1.doubleAttempts || 0}`, `${s2.doubleHits || 0}/${s2.doubleAttempts || 0}`,
+            s1.highestVisit || 0, s2.highestVisit || 0, s1.highestCheckout || 0, s2.highestCheckout || 0,
+            s1.bestLegDarts || "-", s2.bestLegDarts || "-",
+            tons(s1), tons(s2),
+            s1.bustCount || 0, s2.bustCount || 0, s1.totalDarts || 0, s2.totalDarts || 0,
+            m.throws.length
+          ];
+        });
+
+        const throwHeaders = [
+          "Match ID", "Stage", "Leg", "Visit #", "Player",
+          "Score", "Score Before", "Remaining", "Darts",
+          "Doubles Attempted", "Double Hit", "Bust", "Leg Won", "Dart Breakdown"
+        ];
+        const throwRows = [];
+        matches.forEach(m => {
+          m.throws.forEach(t => {
+            const detail = Array.isArray(t.dartBreakdown) ? t.dartBreakdown.map(d => d.label).join(" ") : "";
+            throwRows.push([
+              m.matchId, m.stageName, t.legIndex, t.visitNumber, t.player,
+              t.score, t.scoreBefore, t.scoreLeft, t.dartsCount,
+              t.doubleAttempts || 0, t.doubleHit || 0,
+              t.bust ? "YES" : "NO", t.legWon ? "YES" : "NO", detail
+            ]);
+          });
+        });
+
+        return { playerHeaders, playerRows, matchHeaders, matchRows, throwHeaders, throwRows };
+      }
+
+      exportCSV() {
+        const escCell = (v) => {
+          const s = String(v ?? "");
+          return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+        };
+        const toLines = (headers, rows) => [headers.map(escCell).join(","), ...rows.map(r => r.map(escCell).join(","))];
+        const { playerHeaders, playerRows, matchHeaders, matchRows, throwHeaders, throwRows } = this._buildExportTables();
+
+        const lines = [
+          `Tournament,${escCell(this.name)},Format,${escCell(this.format)},Status,${escCell(this.status)},Exported,${escCell(new Date().toISOString())}`,
+          "",
+          "=== PLAYER SUMMARY ===",
+          ...toLines(playerHeaders, playerRows),
+          "",
+          "=== MATCH STATS ===",
+          ...toLines(matchHeaders, matchRows),
+          "",
+          "=== MATCH THROWS ===",
+          ...toLines(throwHeaders, throwRows)
+        ];
+        return lines.join("\r\n");
+      }
+
+      exportWorkbookXLS() {
+        const escXml = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+        const buildSheet = (name, headers, rows) => {
+          const headerCells = headers.map(h => `<Cell ss:StyleID="hdr"><Data ss:Type="String">${escXml(h)}</Data></Cell>`).join("");
+          const dataRows = rows.map(r => {
+            const cells = r.map(v => {
+              const isNum = typeof v === "number" && Number.isFinite(v);
+              return `<Cell><Data ss:Type="${isNum ? "Number" : "String"}">${escXml(v)}</Data></Cell>`;
+            }).join("");
+            return `<Row>${cells}</Row>`;
+          }).join("");
+          return `<Worksheet ss:Name="${escXml(name)}"><Table><Row>${headerCells}</Row>${dataRows}</Table></Worksheet>`;
+        };
+        const { playerHeaders, playerRows, matchHeaders, matchRows, throwHeaders, throwRows } = this._buildExportTables();
+        return `<?xml version="1.0" encoding="UTF-8"?>` +
+          `<?mso-application progid="Excel.Sheet"?>` +
+          `<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">` +
+          `<Styles><Style ss:ID="hdr"><Font ss:Bold="1"/></Style></Styles>` +
+          buildSheet("Player Stats", playerHeaders, playerRows) +
+          buildSheet("Match Stats", matchHeaders, matchRows) +
+          buildSheet("Match Throws", throwHeaders, throwRows) +
+          `</Workbook>`;
       }
     }
 

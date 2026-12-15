@@ -1373,6 +1373,77 @@ def test_wave2_bug_regressions():
     m3.recordVisit({ dartBreakdown: [{ score: 40, mult: 2, isDouble: true, label: 'D20' }], bust: true });
     const h3 = m3.history[0];
     if (h3.visit.bust || !h3.legWon) throw new Error(`Contradictory bust/legWon: ${JSON.stringify(h3)}`);
+
+    // 6. Tournament.fromJSON & replay/lifecycle checks
+    if (ctx.Tournament.fromJSON(null) !== null) throw new Error('fromJSON should reject null');
+    if (ctx.Tournament.fromJSON({ players: ['A'], status: 'groups' }) !== null) throw new Error('fromJSON should reject <2 players');
+    if (ctx.Tournament.fromJSON({ players: ['A', 'B'], status: 'setup' }) !== null) throw new Error('fromJSON should reject setup status');
+
+    const tLife = new ctx.Tournament({
+      name: 'Lifecycle', format: 'groups', players: ['P1', 'P2', 'P3', 'P4'],
+      groupCount: 2, advancePerGroup: 2, legsToWin: 1
+    });
+    tLife.start();
+    const gm0 = tLife.groups[0].matches[0];
+    tLife.recordMatchResult(gm0.id, { winner: gm0.player1, legsP1: 1, legsP2: 0 });
+    // Replay same match with opposite winner
+    tLife.recordMatchResult(gm0.id, { winner: gm0.player2, legsP1: 0, legsP2: 1 });
+    if (gm0.winner !== gm0.player2 || tLife.groups[0].standings[0].player !== gm0.player2) {
+      throw new Error('Replay recordMatchResult failed to update match/standings');
+    }
+    tLife.groups[1].matches.forEach(m => tLife.recordMatchResult(m.id, { winner: m.player1, legsP1: 1, legsP2: 0 }));
+    tLife.generateKnockoutFromGroups('crossover');
+    tLife.knockoutRounds[0].forEach(m => tLife.recordMatchResult(m.id, { winner: m.player1, legsP1: 1, legsP2: 0 }));
+    const gf = tLife.knockoutRounds[1][0];
+    tLife.recordMatchResult(gf.id, { winner: gf.player1, legsP1: 1, legsP2: 0 });
+    if (tLife.bronzeMatch) {
+      tLife.recordMatchResult(tLife.bronzeMatch.id, { winner: tLife.bronzeMatch.player1, legsP1: 1, legsP2: 0 });
+    }
+    if (tLife.status !== 'finished') throw new Error(`Expected finished status, got ${tLife.status}`);
+    const hydrated = ctx.Tournament.fromJSON(JSON.parse(JSON.stringify(tLife)));
+    if (!hydrated || hydrated.status !== 'finished' || hydrated.findMatch(gf.id).winner !== gf.player1) {
+      throw new Error('Tournament.fromJSON failed to rehydrate finished tournament');
+    }
+
+    // 7. Descriptive stats, saved throws, multi-sheet export, and rename propagation
+    const mStats = new ctx.DartsMatch({ player1: 'Alice', player2: 'Bob', startingScore: 501, legsToWin: 1, doubleOut: false });
+    mStats.recordVisit({ score: 180, dartsCount: 3 });
+    mStats.recordVisit({ score: 60, dartsCount: 3 });
+    mStats.recordVisit({ score: 140, dartsCount: 3 });
+    mStats.recordVisit({ score: 0, dartsCount: 3, bust: true });
+    mStats.recordVisit({ score: 100, dartsCount: 3 });
+    mStats.recordVisit({ score: 100, dartsCount: 3 });
+    mStats.recordVisit({ score: 81, dartsCount: 2 });
+    const p1s = mStats.getPlayerStats(0);
+    const p2s = mStats.getPlayerStats(1);
+    if (p1s.first9Avg !== 140 || p1s.highestVisit !== 180 || p1s.bestLegDarts !== 11 || p2s.bustCount !== 1) {
+      throw new Error(`Descriptive stats mismatch: p1=${JSON.stringify(p1s)} p2=${JSON.stringify(p2s)}`);
+    }
+    const mThrows = mStats.getMatchThrows();
+    if (mThrows.length !== 7 || mThrows[0].score !== 180 || mThrows[6].legWon !== true) {
+      throw new Error(`getMatchThrows mismatch: len=${mThrows.length}`);
+    }
+
+    const tExp = new ctx.Tournament({ name: 'Export Test', format: 'direct_knockout', players: ['Alice', 'Bob'], legsToWin: 1 });
+    tExp.start();
+    const ko0 = tExp.knockoutRounds[0][0];
+    tExp.recordMatchResult(ko0.id, {
+      winner: 'Alice', legsP1: 1, legsP2: 0, p1Stats: p1s, p2Stats: p2s,
+      throws: mThrows, startingScore: 501, doubleOut: false
+    });
+    tExp.renamePlayer('Alice', 'Alicia');
+    const perMatch = tExp.getPerMatchStats();
+    if (perMatch.length !== 1 || perMatch[0].throws.length !== 7 || perMatch[0].throws[0].player !== 'Alicia') {
+      throw new Error('Per-match stats or renamePlayer on throws failed');
+    }
+    const csv = tExp.exportCSV();
+    if (!csv.includes('=== PLAYER SUMMARY ===') || !csv.includes('=== MATCH STATS ===') || !csv.includes('=== MATCH THROWS ===') || !csv.includes('First-9 Avg')) {
+      throw new Error('exportCSV missing descriptive sections');
+    }
+    const xls = tExp.exportWorkbookXLS();
+    if (!xls.includes('ss:Name="Player Stats"') || !xls.includes('ss:Name="Match Stats"') || !xls.includes('ss:Name="Match Throws"')) {
+      throw new Error('exportWorkbookXLS missing 3 worksheets');
+    }
     """
     res = subprocess.run(["node", "-e", js_script], capture_output=True, text=True)
     assert res.returncode == 0, f"Wave 2 JS regressions failed: {res.stderr}\n{res.stdout}"

@@ -99,20 +99,212 @@ App.renderScorer = function() {
   if (state.isFinished) App.handleMatchFinish(state);
 };
 
+App.renderMatchLinePlot = function(containerEl, matchData) {
+  if (!containerEl) return;
+  const esc = App.escapeHtml;
+  const throwsAll = Array.isArray(matchData && matchData.throws) ? matchData.throws : [];
+  const p1Name = (matchData && matchData.player1) || "Player 1";
+  const p2Name = (matchData && matchData.player2) || "Player 2";
+  const startingScore = (matchData && matchData.startingScore) || 501;
+
+  if (throwsAll.length === 0) {
+    containerEl.innerHTML = `<div class="lineplot-empty">No throw-by-throw data recorded for this match.</div>`;
+    return;
+  }
+
+  const legNums = [...new Set(throwsAll.map(t => t.legIndex))].sort((a, b) => a - b);
+  let selectedLeg = "all";
+
+  function buildSvg(title, yMax, yTicks, seriesList, xMax, legDividers, isRemaining) {
+    const W = 400, H = 210;
+    const pad = { top: 24, right: 16, bottom: 28, left: 38 };
+    const pw = W - pad.left - pad.right;
+    const ph = H - pad.top - pad.bottom;
+    const xScale = (x) => pad.left + (xMax <= 1 ? pw / 2 : ((x - 1) / (xMax - 1)) * pw);
+    const yScale = (y) => pad.top + ph - (Math.max(0, Math.min(yMax, y)) / yMax) * ph;
+
+    let grid = "";
+    yTicks.forEach(yv => {
+      const yy = yScale(yv).toFixed(1);
+      grid += `<line x1="${pad.left}" y1="${yy}" x2="${W - pad.right}" y2="${yy}" stroke="rgba(255,255,255,0.09)" stroke-dasharray="3,3"/>`;
+      grid += `<text x="${pad.left - 6}" y="${(Number(yy) + 3).toFixed(1)}" text-anchor="end" fill="#8b949e" font-size="9">${yv}</text>`;
+    });
+
+    const stepX = Math.max(1, Math.ceil(xMax / 8));
+    for (let x = 1; x <= xMax; x += stepX) {
+      const xx = xScale(x).toFixed(1);
+      grid += `<text x="${xx}" y="${H - 8}" text-anchor="middle" fill="#8b949e" font-size="9">${x}</text>`;
+    }
+
+    let dividers = "";
+    legDividers.forEach(d => {
+      const xx = xScale(d.x).toFixed(1);
+      dividers += `<line x1="${xx}" y1="${pad.top}" x2="${xx}" y2="${H - pad.bottom}" stroke="rgba(255,255,255,0.18)" stroke-dasharray="2,3"/>`;
+      dividers += `<text x="${Number(xx) + 3}" y="${pad.top + 10}" fill="#8b949e" font-size="8">L${d.leg}</text>`;
+    });
+
+    let paths = "";
+    seriesList.forEach(({ color, points }) => {
+      // Group contiguous segments by legIndex so remaining-score lines break cleanly between legs
+      const segments = [];
+      let cur = [];
+      let prevLeg = null;
+      points.forEach(pt => {
+        if (isRemaining && prevLeg !== null && pt.legIndex !== prevLeg && cur.length) {
+          segments.push(cur);
+          cur = [];
+        }
+        cur.push(pt);
+        prevLeg = pt.legIndex;
+      });
+      if (cur.length) segments.push(cur);
+
+      segments.forEach(seg => {
+        if (seg.length > 1) {
+          const ptsAttr = seg.map(pt => `${xScale(pt.x).toFixed(1)},${yScale(pt.y).toFixed(1)}`).join(" ");
+          paths += `<polyline fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" points="${ptsAttr}"/>`;
+        }
+      });
+
+      points.forEach(pt => {
+        const cx = xScale(pt.x).toFixed(1);
+        const cy = yScale(pt.y).toFixed(1);
+        const detail = pt.detail ? ` (${pt.detail})` : "";
+        const tip = `${pt.player} • L${pt.legIndex} T${pt.x}: ${pt.bust ? "BUST" : pt.score} pts, rem ${pt.left}${detail}`;
+        if (pt.bust) {
+          paths += `<text x="${cx}" y="${(Number(cy) + 3).toFixed(1)}" text-anchor="middle" fill="#f85149" font-size="10" font-weight="700">×<title>${esc(tip)}</title></text>`;
+        } else {
+          paths += `<circle cx="${cx}" cy="${cy}" r="3.2" fill="${color}" stroke="#0d1117" stroke-width="1"><title>${esc(tip)}</title></circle>`;
+        }
+      });
+    });
+
+    return `
+      <div class="lineplot-card">
+        <div class="lineplot-title">${esc(title)}</div>
+        <svg viewBox="0 0 ${W} ${H}" class="lineplot-svg" role="img" aria-label="${esc(title)}">
+          ${grid}
+          ${dividers}
+          <line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${H - pad.bottom}" stroke="rgba(255,255,255,0.2)"/>
+          <line x1="${pad.left}" y1="${H - pad.bottom}" x2="${W - pad.right}" y2="${H - pad.bottom}" stroke="rgba(255,255,255,0.2)"/>
+          ${paths}
+          <text x="${W / 2}" y="${H - 1}" text-anchor="middle" fill="#8b949e" font-size="8">Throw (Visit #)</text>
+        </svg>
+      </div>
+    `;
+  }
+
+  function render() {
+    const filtered = selectedLeg === "all" ? throwsAll : throwsAll.filter(t => t.legIndex === selectedLeg);
+    const p1Pts = [], p2Pts = [];
+    const p1Rem = [], p2Rem = [];
+    const legDividers = [];
+    let c1 = 0, c2 = 0, lastLegSeen = null;
+
+    filtered.forEach(t => {
+      const detail = Array.isArray(t.dartBreakdown) ? t.dartBreakdown.map(d => d.label).join(", ") : "";
+      if (t.playerIndex === 0) {
+        c1++;
+        if (selectedLeg === "all" && lastLegSeen !== null && t.legIndex !== lastLegSeen) {
+          legDividers.push({ x: Math.max(c1, c2), leg: t.legIndex });
+        }
+        p1Pts.push({ x: c1, y: t.score, score: t.score, left: t.scoreLeft, bust: t.bust, legIndex: t.legIndex, player: p1Name, detail });
+        p1Rem.push({ x: c1, y: t.scoreLeft, score: t.score, left: t.scoreLeft, bust: t.bust, legIndex: t.legIndex, player: p1Name, detail });
+      } else {
+        c2++;
+        if (selectedLeg === "all" && lastLegSeen !== null && t.legIndex !== lastLegSeen) {
+          legDividers.push({ x: Math.max(c1, c2), leg: t.legIndex });
+        }
+        p2Pts.push({ x: c2, y: t.score, score: t.score, left: t.scoreLeft, bust: t.bust, legIndex: t.legIndex, player: p2Name, detail });
+        p2Rem.push({ x: c2, y: t.scoreLeft, score: t.score, left: t.scoreLeft, bust: t.bust, legIndex: t.legIndex, player: p2Name, detail });
+      }
+      lastLegSeen = t.legIndex;
+    });
+
+    const xMax = Math.max(1, c1, c2);
+    const remTicks = [0, Math.round(startingScore * 0.25), Math.round(startingScore * 0.5), Math.round(startingScore * 0.75), startingScore];
+    const legFilterHtml = legNums.length > 1
+      ? `<div class="lineplot-leg-filter">
+          <button type="button" class="btn btn-sm ${selectedLeg === "all" ? "btn-gold" : "btn-secondary"}" data-leg="all">All Legs</button>
+          ${legNums.map(l => `<button type="button" class="btn btn-sm ${selectedLeg === l ? "btn-gold" : "btn-secondary"}" data-leg="${l}">Leg ${l}</button>`).join("")}
+         </div>`
+      : "";
+
+    containerEl.innerHTML = `
+      <div class="lineplot-header">
+        <div class="lineplot-legend">
+          <span><i style="background:#e3b341;"></i>${esc(p1Name)}</span>
+          <span><i style="background:#2ea043;"></i>${esc(p2Name)}</span>
+          <span class="lineplot-bust-key">× Bust</span>
+        </div>
+        ${legFilterHtml}
+      </div>
+      <div class="lineplot-grid">
+        ${buildSvg("Points per Throw (Visit Score)", 180, [0, 60, 100, 140, 180], [{ color: "#e3b341", points: p1Pts }, { color: "#2ea043", points: p2Pts }], xMax, legDividers, false)}
+        ${buildSvg("Remaining Score Progression", startingScore, remTicks, [{ color: "#e3b341", points: p1Rem }, { color: "#2ea043", points: p2Rem }], xMax, legDividers, true)}
+      </div>
+    `;
+
+    containerEl.querySelectorAll(".lineplot-leg-filter button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        selectedLeg = btn.dataset.leg === "all" ? "all" : parseInt(btn.dataset.leg, 10);
+        render();
+      });
+    });
+  }
+
+  render();
+};
+
+App.saveRecentMatchHistory = function(match) {
+  if (!match || !match.isFinished || match._savedToRecentHistory) return;
+  try {
+    const key = "darts_recent_matches";
+    const list = JSON.parse(localStorage.getItem(key) || "[]");
+    const entry = {
+      id: match.id,
+      timestamp: Date.now(),
+      player1: match.player1,
+      player2: match.player2,
+      startingScore: match.startingScore,
+      doubleOut: match.doubleOut,
+      legsP1: match.legsP1,
+      legsP2: match.legsP2,
+      winner: match.winner,
+      p1Stats: match.getPlayerStats(0),
+      p2Stats: match.getPlayerStats(1),
+      throws: match.getMatchThrows()
+    };
+    const next = [entry, ...list.filter(item => item && item.id !== match.id)].slice(0, 30);
+    localStorage.setItem(key, JSON.stringify(next));
+    match._savedToRecentHistory = true;
+  } catch (e) {}
+};
+
 App.handleMatchFinish = function(state) {
   const modal = document.getElementById("modal-match-finish");
   document.getElementById("modal-winner-name").textContent = `Winner: ${state.winner}`;
   document.getElementById("modal-match-score-summary").textContent = `${state.player1} ${state.legsP1} - ${state.legsP2} ${state.player2}`;
-  document.getElementById("modal-match-stats-details").innerHTML = `
-    <div style="display:flex; justify-content:space-between; margin-bottom:0.5rem;">
-      <strong>${App.escapeHtml(state.player1)}</strong>
-      <span>3-Dart Avg: <strong>${state.p1Stats.threeDartAvg}</strong> | Dbl: <strong>${state.p1Stats.checkoutPct}%</strong> (${state.p1Stats.doubleHits}/${state.p1Stats.doubleAttempts})</span>
-    </div>
-    <div style="display:flex; justify-content:space-between;">
-      <strong>${App.escapeHtml(state.player2)}</strong>
-      <span>3-Dart Avg: <strong>${state.p2Stats.threeDartAvg}</strong> | Dbl: <strong>${state.p2Stats.checkoutPct}%</strong> (${state.p2Stats.doubleHits}/${state.p2Stats.doubleAttempts})</span>
+  const s1 = state.p1Stats || {};
+  const s2 = state.p2Stats || {};
+  const rowHtml = (name, s) => `
+    <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:0.4rem; margin-bottom:0.45rem;">
+      <strong>${App.escapeHtml(name)}</strong>
+      <span>3DA: <strong>${s.threeDartAvg || 0}</strong> | F9: <strong>${s.first9Avg || 0}</strong> | Dbl: <strong>${s.checkoutPct || 0}%</strong> (${s.doubleHits || 0}/${s.doubleAttempts || 0}) | HiOut: <strong>${s.highestCheckout || "-"}</strong> | Best: <strong>${s.bestLegDarts ? s.bestLegDarts + "d" : "-"}</strong> | 180/140+/100+: <strong>${s.count180 || 0}/${s.count140 || 0}/${s.count100 || 0}</strong></span>
     </div>
   `;
+  document.getElementById("modal-match-stats-details").innerHTML = rowHtml(state.player1, s1) + rowHtml(state.player2, s2);
+
+  const chartEl = document.getElementById("modal-match-finish-chart");
+  if (chartEl && App.activeMatch) {
+    App.renderMatchLinePlot(chartEl, {
+      player1: state.player1,
+      player2: state.player2,
+      startingScore: state.startingScore,
+      throws: App.activeMatch.getMatchThrows()
+    });
+  }
+  if (App.activeMatch) App.saveRecentMatchHistory(App.activeMatch);
   modal.style.display = "flex";
 };
 
@@ -205,19 +397,28 @@ App.updateCameraBadge = function(data) {
   }
 };
 
+App.recordActiveTournamentMatch = function() {
+  if (!App.activeMatch || !App.activeMatch.isFinished || App.activeMatch._recordedToTournament) return false;
+  if (!App.currentTournamentMatch || !App.activeTournament) return false;
+  App.activeTournament.recordMatchResult(App.currentTournamentMatch.id, {
+    winner: App.activeMatch.winner,
+    legsP1: App.activeMatch.legsP1,
+    legsP2: App.activeMatch.legsP2,
+    p1Stats: App.activeMatch.getPlayerStats(0),
+    p2Stats: App.activeMatch.getPlayerStats(1),
+    throws: App.activeMatch.getMatchThrows(),
+    startingScore: App.activeMatch.startingScore,
+    doubleOut: App.activeMatch.doubleOut
+  });
+  App.activeMatch._recordedToTournament = true;
+  App.saveTournamentToStorage();
+  return true;
+};
+
 App.initScorerUI = function() {
   function exitMatch(recordIfUnrecorded) {
-    if (recordIfUnrecorded && App.activeMatch && App.currentTournamentMatch && App.activeTournament) {
-      if (!App.activeTournament.matchStatsRegistry[App.currentTournamentMatch.id]) {
-        App.activeTournament.recordMatchResult(App.currentTournamentMatch.id, {
-          winner: App.activeMatch.winner,
-          legsP1: App.activeMatch.legsP1,
-          legsP2: App.activeMatch.legsP2,
-          p1Stats: App.activeMatch.getPlayerStats(0),
-          p2Stats: App.activeMatch.getPlayerStats(1)
-        });
-        App.saveTournamentToStorage();
-      }
+    if (recordIfUnrecorded) {
+      App.recordActiveTournamentMatch();
     }
     if (App.sync) App.sync.broadcast({ active: false });
     const wasTournament = Boolean(App.currentTournamentMatch && App.activeTournament);
@@ -227,7 +428,6 @@ App.initScorerUI = function() {
     App.activeMatch = null;
     if (App.renderInspectorScore) App.renderInspectorScore(null);
     if (wasTournament) {
-      App.renderTournamentDashboard();
       App.showView("tourneyDash");
     } else {
       App.showView("home");

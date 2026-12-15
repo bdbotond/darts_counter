@@ -39,6 +39,13 @@ window.App = {
     else if (viewName === "tourneySetup" || viewName === "tourneyDash") App.navBtns.tournament.classList.add("active");
     else if (viewName === "inspector" && App.navBtns.inspector) App.navBtns.inspector.classList.add("active");
 
+    if (viewName !== "scorer") {
+      ["modal-match-finish", "modal-bull-off"].forEach(id => {
+        const m = document.getElementById(id);
+        if (m) m.style.display = "none";
+      });
+    }
+
     if (App.setInspectorActive) App.setInspectorActive(viewName === "inspector");
 
     if (viewName === "tourneyDash" && App.activeTournament && App.renderTournamentDashboard) {

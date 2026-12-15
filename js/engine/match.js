@@ -386,17 +386,30 @@ class DartsMatch {
         const name = pIdx === 0 ? this.player1 : this.player2;
         let totalScore = 0, totalDarts = 0, doubleAttempts = 0, doubleHits = 0;
         let count180 = 0, count140 = 0, count100 = 0, count60 = 0, highestCheckout = 0;
+        let first9Score = 0, first9Darts = 0, highestVisit = 0, bestLegDarts = 0, bustCount = 0, visitsCount = 0;
 
         const allLegs = [...this.legs];
         if (!this.isFinished && this.currentLeg) allLegs.push(this.currentLeg);
 
         allLegs.forEach(leg => {
-          (leg.visits[pIdx] || []).forEach(v => {
+          const pVisits = leg.visits[pIdx] || [];
+          let legDarts = 0;
+          pVisits.forEach((v, vIdx) => {
             const sc = v.bust ? 0 : v.score;
+            const darts = v.dartsCount || 3;
             totalScore += sc;
-            totalDarts += v.dartsCount;
+            totalDarts += darts;
+            legDarts += darts;
+            visitsCount++;
+            if (v.bust) bustCount++;
             doubleAttempts += (v.doubleAttempts || 0);
             doubleHits += (v.doubleHit || 0);
+
+            if (vIdx < 3) {
+              first9Score += sc;
+              first9Darts += darts;
+            }
+            if (!v.bust && sc > highestVisit) highestVisit = sc;
 
             if (sc === 180) count180++;
             else if (sc >= 140) count140++;
@@ -405,9 +418,13 @@ class DartsMatch {
 
             if ((v.doubleHit || (!v.bust && v.scoreLeft === 0)) && sc > highestCheckout) highestCheckout = sc;
           });
+          if (leg.winner === pIdx && legDarts > 0 && (bestLegDarts === 0 || legDarts < bestLegDarts)) {
+            bestLegDarts = legDarts;
+          }
         });
 
         const threeDartAvg = totalDarts > 0 ? (totalScore / totalDarts) * 3 : 0;
+        const first9Avg = first9Darts > 0 ? (first9Score / first9Darts) * 3 : 0;
         const checkoutPct = doubleAttempts > 0 ? (doubleHits / doubleAttempts) * 100 : 0;
 
         return {
@@ -415,13 +432,52 @@ class DartsMatch {
           legsWon: pIdx === 0 ? this.legsP1 : this.legsP2,
           legsLost: pIdx === 0 ? this.legsP2 : this.legsP1,
           threeDartAvg: Number(threeDartAvg.toFixed(2)),
+          first9Avg: Number(first9Avg.toFixed(2)),
           doubleAttempts,
           doubleHits,
           checkoutPct: Number(checkoutPct.toFixed(1)),
+          highestVisit,
           highestCheckout,
+          bestLegDarts,
+          bustCount,
+          visitsCount,
           count180, count140, count100, count60,
           totalDarts, totalScore
         };
+      }
+
+      getMatchThrows() {
+        const allLegs = [...this.legs];
+        if (!this.isFinished && this.currentLeg) allLegs.push(this.currentLeg);
+        const throwsList = [];
+        allLegs.forEach((leg, idx) => {
+          const legIndex = leg.legIndex || (idx + 1);
+          [0, 1].forEach(pIdx => {
+            const pName = pIdx === 0 ? this.player1 : this.player2;
+            (leg.visits[pIdx] || []).forEach((v, vIdx) => {
+              throwsList.push({
+                legIndex,
+                visitNumber: v.visitNumber || (vIdx * 2 + pIdx + 1),
+                playerIndex: pIdx,
+                player: pName,
+                score: v.bust ? 0 : (v.score || 0),
+                enteredScore: typeof v.enteredScore === "number" ? v.enteredScore : (v.score || 0),
+                scoreBefore: typeof v.scoreBefore === "number" ? v.scoreBefore : this.startingScore,
+                scoreLeft: typeof v.scoreLeft === "number" ? v.scoreLeft : 0,
+                dartsCount: v.dartsCount || 3,
+                doubleAttempts: v.doubleAttempts || 0,
+                doubleHit: v.doubleHit || 0,
+                bust: Boolean(v.bust),
+                legWon: Boolean(v.legWon),
+                dartBreakdown: Array.isArray(v.dartBreakdown)
+                  ? v.dartBreakdown.map(d => ({ label: d.label || String(d.score || 0), score: d.score || 0, isDouble: Boolean(d.isDouble) }))
+                  : null
+              });
+            });
+          });
+        });
+        throwsList.sort((a, b) => (a.legIndex - b.legIndex) || (a.visitNumber - b.visitNumber));
+        return throwsList;
       }
 
       getLastPlayerVisit(pIdx) {
