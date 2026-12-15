@@ -324,30 +324,20 @@ App.renderRepechageTree = function() {
 
 App.downloadCSV = function() {
   if (!App.activeTournament) return;
-  const csv = App.activeTournament.exportCSV();
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${App.activeTournament.name.replace(/\s+/g, "_")}_stats.csv`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  const stem = App.activeTournament.name.replace(/\s+/g, "_");
+  App.downloadFile(`${stem}_stats.csv`, App.activeTournament.exportCSV(), "text/csv;charset=utf-8;");
 };
 
 App.downloadWorkbookXLS = function() {
   if (!App.activeTournament) return;
-  const xml = App.activeTournament.exportWorkbookXLS();
-  const blob = new Blob([xml], { type: "application/vnd.ms-excel;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${App.activeTournament.name.replace(/\s+/g, "_")}_stats.xls`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  const stem = App.activeTournament.name.replace(/\s+/g, "_");
+  App.downloadFile(`${stem}_stats.xls`, App.activeTournament.exportWorkbookXLS(), "application/vnd.ms-excel;charset=utf-8;");
+};
+
+App.downloadTournamentJSON = function() {
+  if (!App.activeTournament) return;
+  const stem = App.activeTournament.name.replace(/\s+/g, "_");
+  App.downloadFile(`${stem}_backup.json`, JSON.stringify(App.activeTournament, null, 2), "application/json;charset=utf-8;");
 };
 
 App.initTournamentUI = function() {
@@ -459,6 +449,8 @@ App.initTournamentUI = function() {
   document.getElementById("btn-modal-export-csv")?.addEventListener("click", App.downloadCSV);
   document.getElementById("btn-export-xlsx")?.addEventListener("click", App.downloadWorkbookXLS);
   document.getElementById("btn-modal-export-xlsx")?.addEventListener("click", App.downloadWorkbookXLS);
+  document.getElementById("btn-export-tourney-json")?.addEventListener("click", App.downloadTournamentJSON);
+  document.getElementById("btn-modal-export-json")?.addEventListener("click", App.downloadTournamentJSON);
 
   const editPlayersBtn = document.getElementById("btn-edit-tourney-players");
   if (editPlayersBtn) {

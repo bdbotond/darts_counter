@@ -14,6 +14,26 @@ window.App = {
     }[c]));
   },
 
+  applyTheme: function(theme) {
+    const isLight = theme === "light";
+    if (document.documentElement) {
+      if (isLight) document.documentElement.dataset.theme = "light";
+      else delete document.documentElement.dataset.theme;
+    }
+    try { localStorage.setItem("darts_theme", isLight ? "light" : "dark"); } catch (e) {}
+    const btn = document.getElementById("btn-theme-toggle");
+    if (btn) btn.textContent = isLight ? "🌙 Dark" : "☀️ Light";
+    ["modal-match-finish-chart", "stats-match-chart"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el && typeof el._rerenderPlot === "function") el._rerenderPlot();
+    });
+  },
+
+  toggleTheme: function() {
+    const isLight = document.documentElement && document.documentElement.dataset.theme === "light";
+    App.applyTheme(isLight ? "dark" : "light");
+  },
+
   updateMatchInfoBadge: function(match) {
     if (!match) return;
     const starterName = match.startingPlayer === 1 ? match.player2 : match.player1;
@@ -226,6 +246,12 @@ window.App = {
     const navConnectPhone = document.getElementById("nav-connect-phone");
     if (navConnectPhone) navConnectPhone.addEventListener("click", App.openConnectPhoneModal);
 
+    const themeBtn = document.getElementById("btn-theme-toggle");
+    if (themeBtn) themeBtn.addEventListener("click", App.toggleTheme);
+    try {
+      App.applyTheme(localStorage.getItem("darts_theme") === "light" ? "light" : "dark");
+    } catch (e) {}
+
     const btnHomeConnect = document.getElementById("btn-home-connect-phone");
     if (btnHomeConnect) btnHomeConnect.addEventListener("click", App.openConnectPhoneModal);
 
@@ -241,6 +267,9 @@ window.App = {
     }
 
     document.getElementById("btn-start-quick-match").addEventListener("click", () => App.showView("matchSetup"));
+    document.getElementById("btn-home-match-history")?.addEventListener("click", () => {
+      if (App.openSavedMatchesModal) App.openSavedMatchesModal();
+    });
     document.getElementById("btn-start-tourney-setup").addEventListener("click", () => {
       if (App.activeTournament) App.showView("tourneyDash");
       else App.showView("tourneySetup");

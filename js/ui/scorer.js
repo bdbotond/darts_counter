@@ -99,6 +99,8 @@ App.renderScorer = function() {
   if (state.isFinished) App.handleMatchFinish(state);
 };
 
+App._plotSeq = 0;
+
 App.renderMatchLinePlot = function(containerEl, matchData) {
   if (!containerEl) return;
   const esc = App.escapeHtml;
@@ -106,75 +108,151 @@ App.renderMatchLinePlot = function(containerEl, matchData) {
   const p1Name = (matchData && matchData.player1) || "Player 1";
   const p2Name = (matchData && matchData.player2) || "Player 2";
   const startingScore = (matchData && matchData.startingScore) || 501;
+  const FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
   if (throwsAll.length === 0) {
     containerEl.innerHTML = `<div class="lineplot-empty">No throw-by-throw data recorded for this match.</div>`;
     return;
   }
 
+  const getPalette = () => {
+    const isLight = Boolean(document.documentElement && document.documentElement.dataset && document.documentElement.dataset.theme === "light");
+    return isLight
+      ? {
+          c1: "#d93025", c2: "#1f8a3b", bust: "#d93025",
+          bg: "#f4faf5", grid: "rgba(19,36,24,0.11)", divider: "rgba(19,36,24,0.24)",
+          tick: "#4b6653", axis: "#4b6653", dotStroke: "#ffffff",
+          zone140: "rgba(217,48,37,0.08)", zone100: "rgba(31,138,59,0.08)"
+        }
+      : {
+          c1: "#f2b84b", c2: "#3fb68b", bust: "#f85149",
+          bg: "rgba(255,255,255,0.025)", grid: "rgba(255,255,255,0.08)", divider: "rgba(255,255,255,0.22)",
+          tick: "#8b949e", axis: "#6e7681", dotStroke: "#0d1117",
+          zone140: "rgba(242,184,75,0.07)", zone100: "rgba(63,182,139,0.05)"
+        };
+  };
+
   const legNums = [...new Set(throwsAll.map(t => t.legIndex))].sort((a, b) => a - b);
   let selectedLeg = "all";
+  const uid = `lp${++App._plotSeq}`;
 
-  function buildSvg(title, yMax, yTicks, seriesList, xMax, legDividers, isRemaining) {
-    const W = 400, H = 210;
-    const pad = { top: 24, right: 16, bottom: 28, left: 38 };
+  // Monotone cubic (Fritsch-Carlson) path: smooth, never overshoots the data.
+  function smoothPath(pts) {
+    const n = pts.length;
+    if (n === 0) return "";
+    if (n === 1) return `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+    const dx = [], m = [], t = new Array(n);
+    for (let i = 0; i < n - 1; i++) {
+      dx.push(pts[i + 1][0] - pts[i][0] || 1e-6);
+      m.push((pts[i + 1][1] - pts[i][1]) / dx[i]);
+    }
+    t[0] = m[0]; t[n - 1] = m[n - 2];
+    for (let i = 1; i < n - 1; i++) t[i] = (m[i - 1] * m[i] <= 0) ? 0 : (m[i - 1] + m[i]) / 2;
+    for (let i = 0; i < n - 1; i++) {
+      if (m[i] === 0) { t[i] = 0; t[i + 1] = 0; continue; }
+      const a = t[i] / m[i], b = t[i + 1] / m[i], s = a * a + b * b;
+      if (s > 9) { const k = 3 / Math.sqrt(s); t[i] = k * a * m[i]; t[i + 1] = k * b * m[i]; }
+    }
+    let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+    for (let i = 0; i < n - 1; i++) {
+      const c1x = pts[i][0] + dx[i] / 3, c1y = pts[i][1] + t[i] * dx[i] / 3;
+      const c2x = pts[i + 1][0] - dx[i] / 3, c2y = pts[i + 1][1] - t[i + 1] * dx[i] / 3;
+      d += ` C${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${pts[i + 1][0].toFixed(1)},${pts[i + 1][1].toFixed(1)}`;
+    }
+    return d;
+  }
+
+  function buildSvg(title, kind, yMax, yTicks, seriesList, xMax, legDividers, pal) {
+    const W = 460, H = 240;
+    const pad = { top: 30, right: 18, bottom: 32, left: 42 };
     const pw = W - pad.left - pad.right;
     const ph = H - pad.top - pad.bottom;
+    const base = pad.top + ph;
     const xScale = (x) => pad.left + (xMax <= 1 ? pw / 2 : ((x - 1) / (xMax - 1)) * pw);
     const yScale = (y) => pad.top + ph - (Math.max(0, Math.min(yMax, y)) / yMax) * ph;
+    const gid = (c) => `${uid}-${kind}-${c}`;
+
+    let defs = `<defs>`;
+    seriesList.forEach((s, i) => {
+      defs += `<linearGradient id="${gid("g" + i)}" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="${s.color}" stop-opacity="0.34"/>
+        <stop offset="100%" stop-color="${s.color}" stop-opacity="0.02"/></linearGradient>`;
+    });
+    defs += `</defs>`;
+
+    let bg = `<rect x="${pad.left}" y="${pad.top}" width="${pw}" height="${ph}" rx="6" fill="${pal.bg}"/>`;
+    if (kind === "points") {
+      // soft scoring zones: 100+ and 140+
+      bg += `<rect x="${pad.left}" y="${yScale(180)}" width="${pw}" height="${yScale(140) - yScale(180)}" fill="${pal.zone140}"/>`;
+      bg += `<rect x="${pad.left}" y="${yScale(140)}" width="${pw}" height="${yScale(100) - yScale(140)}" fill="${pal.zone100}"/>`;
+    }
 
     let grid = "";
     yTicks.forEach(yv => {
-      const yy = yScale(yv).toFixed(1);
-      grid += `<line x1="${pad.left}" y1="${yy}" x2="${W - pad.right}" y2="${yy}" stroke="rgba(255,255,255,0.09)" stroke-dasharray="3,3"/>`;
-      grid += `<text x="${pad.left - 6}" y="${(Number(yy) + 3).toFixed(1)}" text-anchor="end" fill="#8b949e" font-size="9">${yv}</text>`;
+      const yy = yScale(yv);
+      grid += `<line x1="${pad.left}" y1="${yy.toFixed(1)}" x2="${W - pad.right}" y2="${yy.toFixed(1)}" stroke="${pal.grid}" stroke-width="1"/>`;
+      grid += `<text x="${pad.left - 8}" y="${(yy + 3.5).toFixed(1)}" text-anchor="end" fill="${pal.tick}" font-size="10" font-family="${FONT}">${yv}</text>`;
     });
-
-    const stepX = Math.max(1, Math.ceil(xMax / 8));
+    const stepX = Math.max(1, Math.ceil(xMax / 10));
     for (let x = 1; x <= xMax; x += stepX) {
-      const xx = xScale(x).toFixed(1);
-      grid += `<text x="${xx}" y="${H - 8}" text-anchor="middle" fill="#8b949e" font-size="9">${x}</text>`;
+      grid += `<text x="${xScale(x).toFixed(1)}" y="${H - 14}" text-anchor="middle" fill="${pal.tick}" font-size="10" font-family="${FONT}">${x}</text>`;
     }
 
     let dividers = "";
     legDividers.forEach(d => {
-      const xx = xScale(d.x).toFixed(1);
-      dividers += `<line x1="${xx}" y1="${pad.top}" x2="${xx}" y2="${H - pad.bottom}" stroke="rgba(255,255,255,0.18)" stroke-dasharray="2,3"/>`;
-      dividers += `<text x="${Number(xx) + 3}" y="${pad.top + 10}" fill="#8b949e" font-size="8">L${d.leg}</text>`;
+      const xx = ((xScale(d.x) + xScale(Math.max(1, d.x - 1))) / 2).toFixed(1);
+      dividers += `<line x1="${xx}" y1="${pad.top}" x2="${xx}" y2="${base}" stroke="${pal.divider}" stroke-dasharray="3,4"/>`;
+      dividers += `<text x="${(Number(xx) + 4).toFixed(1)}" y="${pad.top + 11}" fill="${pal.tick}" font-size="9" font-weight="600" font-family="${FONT}">LEG ${d.leg}</text>`;
     });
 
-    let paths = "";
-    seriesList.forEach(({ color, points }) => {
-      // Group contiguous segments by legIndex so remaining-score lines break cleanly between legs
-      const segments = [];
-      let cur = [];
-      let prevLeg = null;
-      points.forEach(pt => {
-        if (isRemaining && prevLeg !== null && pt.legIndex !== prevLeg && cur.length) {
-          segments.push(cur);
-          cur = [];
+    let avgLines = "", paths = "", marks = "";
+    seriesList.forEach((s, si) => {
+      const pts = s.points;
+      if (pts.length === 0) return;
+
+      if (kind === "points") {
+        const valid = pts.filter(p => !p.bust);
+        const avg = valid.length ? valid.reduce((a, p) => a + p.y, 0) / pts.length : 0;
+        if (avg > 0) {
+          const ay = yScale(avg).toFixed(1);
+          avgLines += `<line x1="${pad.left}" y1="${ay}" x2="${W - pad.right}" y2="${ay}" stroke="${s.color}" stroke-opacity="0.55" stroke-dasharray="5,4" stroke-width="1.2"/>`;
         }
-        cur.push(pt);
-        prevLeg = pt.legIndex;
+      }
+
+      // segments (remaining score breaks cleanly between legs)
+      const segments = [];
+      let cur = [], prevLeg = null;
+      pts.forEach(pt => {
+        if (kind === "remaining" && prevLeg !== null && pt.legIndex !== prevLeg && cur.length) { segments.push(cur); cur = []; }
+        cur.push(pt); prevLeg = pt.legIndex;
       });
       if (cur.length) segments.push(cur);
 
       segments.forEach(seg => {
+        const xy = seg.map(p => [xScale(p.x), yScale(p.y)]);
+        const line = smoothPath(xy);
         if (seg.length > 1) {
-          const ptsAttr = seg.map(pt => `${xScale(pt.x).toFixed(1)},${yScale(pt.y).toFixed(1)}`).join(" ");
-          paths += `<polyline fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" points="${ptsAttr}"/>`;
+          const area = `${line} L${xy[xy.length - 1][0].toFixed(1)},${base} L${xy[0][0].toFixed(1)},${base} Z`;
+          paths += `<path d="${area}" fill="url(#${gid("g" + si)})" stroke="none"/>`;
+          paths += `<path d="${line}" fill="none" stroke="${s.color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>`;
         }
       });
 
-      points.forEach(pt => {
-        const cx = xScale(pt.x).toFixed(1);
-        const cy = yScale(pt.y).toFixed(1);
-        const detail = pt.detail ? ` (${pt.detail})` : "";
-        const tip = `${pt.player} • L${pt.legIndex} T${pt.x}: ${pt.bust ? "BUST" : pt.score} pts, rem ${pt.left}${detail}`;
+      pts.forEach(pt => {
+        const cx = xScale(pt.x), cy = yScale(pt.y);
+        const detail = pt.detail ? ` [${pt.detail}]` : "";
+        const tip = `${pt.player} - Leg ${pt.legIndex}, visit ${pt.x}: ${pt.bust ? "BUST" : pt.score + " pts"}, ${pt.left} left${detail}`;
+        const hit = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="9" fill="transparent"><title>${esc(tip)}</title></circle>`;
         if (pt.bust) {
-          paths += `<text x="${cx}" y="${(Number(cy) + 3).toFixed(1)}" text-anchor="middle" fill="#f85149" font-size="10" font-weight="700">×<title>${esc(tip)}</title></text>`;
+          marks += `<g stroke="${pal.bust}" stroke-width="2" stroke-linecap="round"><line x1="${(cx - 4).toFixed(1)}" y1="${(cy - 4).toFixed(1)}" x2="${(cx + 4).toFixed(1)}" y2="${(cy + 4).toFixed(1)}"/><line x1="${(cx - 4).toFixed(1)}" y1="${(cy + 4).toFixed(1)}" x2="${(cx + 4).toFixed(1)}" y2="${(cy - 4).toFixed(1)}"/></g>${hit}`;
+        } else if (kind === "points" && pt.score === 180) {
+          marks += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="7" fill="none" stroke="${s.color}" stroke-opacity="0.5" stroke-width="1.5"/>`;
+          marks += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.8" fill="${s.color}" stroke="${pal.dotStroke}" stroke-width="1.5"/>${hit}`;
+        } else if (kind === "remaining" && pt.legWon) {
+          marks += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5.5" fill="#fff" stroke="${s.color}" stroke-width="2.5"/>`;
+          marks += `<text x="${(cx - 7).toFixed(1)}" y="${(cy - 9).toFixed(1)}" text-anchor="end" fill="${s.color}" font-size="10" font-weight="700" font-family="${FONT}">Checkout</text>${hit}`;
         } else {
-          paths += `<circle cx="${cx}" cy="${cy}" r="3.2" fill="${color}" stroke="#0d1117" stroke-width="1"><title>${esc(tip)}</title></circle>`;
+          marks += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.4" fill="${s.color}" stroke="${pal.dotStroke}" stroke-width="1.5"/>${hit}`;
         }
       });
     });
@@ -182,68 +260,63 @@ App.renderMatchLinePlot = function(containerEl, matchData) {
     return `
       <div class="lineplot-card">
         <div class="lineplot-title">${esc(title)}</div>
-        <svg viewBox="0 0 ${W} ${H}" class="lineplot-svg" role="img" aria-label="${esc(title)}">
-          ${grid}
-          ${dividers}
-          <line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${H - pad.bottom}" stroke="rgba(255,255,255,0.2)"/>
-          <line x1="${pad.left}" y1="${H - pad.bottom}" x2="${W - pad.right}" y2="${H - pad.bottom}" stroke="rgba(255,255,255,0.2)"/>
-          ${paths}
-          <text x="${W / 2}" y="${H - 1}" text-anchor="middle" fill="#8b949e" font-size="8">Throw (Visit #)</text>
+        <svg viewBox="0 0 ${W} ${H}" class="lineplot-svg" role="img" aria-label="${esc(title)}" font-family="${FONT}">
+          ${defs}${bg}${grid}${dividers}${avgLines}${paths}${marks}
+          <text x="${(pad.left + pw / 2).toFixed(1)}" y="${H - 1}" text-anchor="middle" fill="${pal.axis}" font-size="9" font-family="${FONT}">Visit number</text>
         </svg>
-      </div>
-    `;
+      </div>`;
   }
 
   function render() {
+    const pal = getPalette();
+    const C1 = pal.c1, C2 = pal.c2;
     const filtered = selectedLeg === "all" ? throwsAll : throwsAll.filter(t => t.legIndex === selectedLeg);
-    const p1Pts = [], p2Pts = [];
-    const p1Rem = [], p2Rem = [];
-    const legDividers = [];
+    const p1Pts = [], p2Pts = [], p1Rem = [], p2Rem = [], legDividers = [];
     let c1 = 0, c2 = 0, lastLegSeen = null;
 
     filtered.forEach(t => {
       const detail = Array.isArray(t.dartBreakdown) ? t.dartBreakdown.map(d => d.label).join(", ") : "";
-      if (t.playerIndex === 0) {
-        c1++;
-        if (selectedLeg === "all" && lastLegSeen !== null && t.legIndex !== lastLegSeen) {
-          legDividers.push({ x: Math.max(c1, c2), leg: t.legIndex });
-        }
-        p1Pts.push({ x: c1, y: t.score, score: t.score, left: t.scoreLeft, bust: t.bust, legIndex: t.legIndex, player: p1Name, detail });
-        p1Rem.push({ x: c1, y: t.scoreLeft, score: t.score, left: t.scoreLeft, bust: t.bust, legIndex: t.legIndex, player: p1Name, detail });
-      } else {
-        c2++;
-        if (selectedLeg === "all" && lastLegSeen !== null && t.legIndex !== lastLegSeen) {
-          legDividers.push({ x: Math.max(c1, c2), leg: t.legIndex });
-        }
-        p2Pts.push({ x: c2, y: t.score, score: t.score, left: t.scoreLeft, bust: t.bust, legIndex: t.legIndex, player: p2Name, detail });
-        p2Rem.push({ x: c2, y: t.scoreLeft, score: t.score, left: t.scoreLeft, bust: t.bust, legIndex: t.legIndex, player: p2Name, detail });
+      const isP1 = t.playerIndex === 0;
+      if (isP1) c1++; else c2++;
+      if (selectedLeg === "all" && lastLegSeen !== null && t.legIndex !== lastLegSeen &&
+          !legDividers.some(d => d.leg === t.legIndex)) {
+        legDividers.push({ x: Math.max(c1, c2), leg: t.legIndex });
       }
+      const x = isP1 ? c1 : c2;
+      const base = { x, score: t.score, left: t.scoreLeft, bust: t.bust, legIndex: t.legIndex, legWon: t.legWon, player: isP1 ? p1Name : p2Name, detail };
+      (isP1 ? p1Pts : p2Pts).push({ ...base, y: t.score });
+      (isP1 ? p1Rem : p2Rem).push({ ...base, y: t.scoreLeft });
       lastLegSeen = t.legIndex;
     });
 
     const xMax = Math.max(1, c1, c2);
-    const remTicks = [0, Math.round(startingScore * 0.25), Math.round(startingScore * 0.5), Math.round(startingScore * 0.75), startingScore];
+    const remTicks = [0, 0.25, 0.5, 0.75, 1].map(f => Math.round(startingScore * f));
+    const stat = (pts) => {
+      const ok = pts.filter(p => !p.bust);
+      const avg = pts.length ? ok.reduce((a, p) => a + p.y, 0) / pts.length : 0;
+      const best = ok.reduce((m, p) => Math.max(m, p.y), 0);
+      return { avg: avg.toFixed(1), best, busts: pts.length - ok.length };
+    };
+    const a1 = stat(p1Pts), a2 = stat(p2Pts);
+    const chip = (name, color, s) => `<span class="lineplot-chip" style="border-color:${color}55;">
+        <i style="background:${color};"></i><b>${esc(name)}</b>
+        <em>avg ${s.avg}/visit</em><em>best ${s.best}</em>${s.busts ? `<em class="bust">${s.busts} bust</em>` : ""}</span>`;
     const legFilterHtml = legNums.length > 1
       ? `<div class="lineplot-leg-filter">
-          <button type="button" class="btn btn-sm ${selectedLeg === "all" ? "btn-gold" : "btn-secondary"}" data-leg="all">All Legs</button>
+          <button type="button" class="btn btn-sm ${selectedLeg === "all" ? "btn-gold" : "btn-secondary"}" data-leg="all">All legs</button>
           ${legNums.map(l => `<button type="button" class="btn btn-sm ${selectedLeg === l ? "btn-gold" : "btn-secondary"}" data-leg="${l}">Leg ${l}</button>`).join("")}
-         </div>`
-      : "";
+         </div>` : "";
 
     containerEl.innerHTML = `
       <div class="lineplot-header">
-        <div class="lineplot-legend">
-          <span><i style="background:#e3b341;"></i>${esc(p1Name)}</span>
-          <span><i style="background:#2ea043;"></i>${esc(p2Name)}</span>
-          <span class="lineplot-bust-key">× Bust</span>
-        </div>
+        <div class="lineplot-legend">${chip(p1Name, C1, a1)}${chip(p2Name, C2, a2)}</div>
         ${legFilterHtml}
       </div>
       <div class="lineplot-grid">
-        ${buildSvg("Points per Throw (Visit Score)", 180, [0, 60, 100, 140, 180], [{ color: "#e3b341", points: p1Pts }, { color: "#2ea043", points: p2Pts }], xMax, legDividers, false)}
-        ${buildSvg("Remaining Score Progression", startingScore, remTicks, [{ color: "#e3b341", points: p1Rem }, { color: "#2ea043", points: p2Rem }], xMax, legDividers, true)}
+        ${buildSvg("Points scored per visit", "points", 180, [0, 60, 100, 140, 180], [{ color: C1, points: p1Pts }, { color: C2, points: p2Pts }], xMax, legDividers, pal)}
+        ${buildSvg("Score remaining (countdown)", "remaining", startingScore, remTicks, [{ color: C1, points: p1Rem }, { color: C2, points: p2Rem }], xMax, legDividers, pal)}
       </div>
-    `;
+      <div class="lineplot-note">Dashed line = visit average &middot; &times; = bust &middot; ringed dot = 180 &middot; hover points for details</div>`;
 
     containerEl.querySelectorAll(".lineplot-leg-filter button").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -253,16 +326,167 @@ App.renderMatchLinePlot = function(containerEl, matchData) {
     });
   }
 
+  containerEl._rerenderPlot = render;
   render();
+};
+
+App.downloadFile = function(filename, content, mimeType) {
+  const blob = content instanceof Blob ? content : new Blob([content], { type: mimeType || "text/plain;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+};
+
+App.getRecentMatchHistory = function() {
+  try {
+    const list = JSON.parse(localStorage.getItem("darts_recent_matches") || "[]");
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    return [];
+  }
+};
+
+App.buildMatchCSV = function(matchData) {
+  if (!matchData) return "";
+  const esc = (v) => {
+    const s = String(v ?? "");
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const p1 = matchData.player1 || "Player 1";
+  const p2 = matchData.player2 || "Player 2";
+  const s1 = matchData.p1Stats || {};
+  const s2 = matchData.p2Stats || {};
+  const throwsList = Array.isArray(matchData.throws) ? matchData.throws : [];
+  const ts = matchData.timestamp ? new Date(matchData.timestamp).toISOString() : new Date().toISOString();
+
+  const lines = [
+    ["Match", `${p1} vs ${p2}`, "Score", `${matchData.legsP1 ?? 0} - ${matchData.legsP2 ?? 0}`, "Winner", matchData.winner || "", "Rules", `${matchData.startingScore || 501} ${matchData.doubleOut !== false ? "Double Out" : "Single Out"}`, "Played At", ts].map(esc).join(","),
+    "",
+    "=== MATCH STATS ===",
+    ["Player", "Legs Won", "Legs Lost", "3-Dart Avg", "First-9 Avg", "Checkout %", "Doubles Hit", "Doubles Attempted", "180s", "140+", "100+", "60+", "Highest Visit", "Highest Checkout", "Best Leg (Darts)", "Busts", "Total Score", "Total Darts"].map(esc).join(","),
+    [p1, matchData.legsP1 ?? s1.legsWon ?? 0, matchData.legsP2 ?? s1.legsLost ?? 0, s1.threeDartAvg || 0, s1.first9Avg || 0, `${s1.checkoutPct || 0}%`, s1.doubleHits || 0, s1.doubleAttempts || 0, s1.count180 || 0, s1.count140 || 0, s1.count100 || 0, s1.count60 || 0, s1.highestVisit || 0, s1.highestCheckout || 0, s1.bestLegDarts || "-", s1.bustCount || 0, s1.totalScore || 0, s1.totalDarts || 0].map(esc).join(","),
+    [p2, matchData.legsP2 ?? s2.legsWon ?? 0, matchData.legsP1 ?? s2.legsLost ?? 0, s2.threeDartAvg || 0, s2.first9Avg || 0, `${s2.checkoutPct || 0}%`, s2.doubleHits || 0, s2.doubleAttempts || 0, s2.count180 || 0, s2.count140 || 0, s2.count100 || 0, s2.count60 || 0, s2.highestVisit || 0, s2.highestCheckout || 0, s2.bestLegDarts || "-", s2.bustCount || 0, s2.totalScore || 0, s2.totalDarts || 0].map(esc).join(","),
+    "",
+    "=== THROWS ===",
+    ["Leg", "Visit #", "Player", "Score", "Score Before", "Remaining", "Darts", "Doubles Attempted", "Double Hit", "Bust", "Leg Won", "Dart Breakdown"].map(esc).join(",")
+  ];
+  throwsList.forEach(t => {
+    const detail = Array.isArray(t.dartBreakdown) ? t.dartBreakdown.map(d => d.label).join(" ") : "";
+    lines.push([t.legIndex, t.visitNumber, t.player, t.score, t.scoreBefore, t.scoreLeft, t.dartsCount, t.doubleAttempts || 0, t.doubleHit || 0, t.bust ? "YES" : "NO", t.legWon ? "YES" : "NO", detail].map(esc).join(","));
+  });
+  return lines.join("\r\n");
+};
+
+App.getMatchFileStem = function(matchData) {
+  const clean = (s) => String(s || "player").trim().replace(/[^a-zA-Z0-9_-]+/g, "_");
+  return `${clean(matchData.player1)}_vs_${clean(matchData.player2)}`;
+};
+
+App.downloadMatchCSV = function(matchData) {
+  if (!matchData) return;
+  App.downloadFile(`${App.getMatchFileStem(matchData)}_results.csv`, App.buildMatchCSV(matchData), "text/csv;charset=utf-8;");
+};
+
+App.downloadMatchJSON = function(matchData) {
+  if (!matchData) return;
+  App.downloadFile(`${App.getMatchFileStem(matchData)}_results.json`, JSON.stringify(matchData, null, 2), "application/json;charset=utf-8;");
+};
+
+App.downloadPlotPNG = function(containerEl, matchData) {
+  if (!containerEl) return;
+  const svgs = Array.from(containerEl.querySelectorAll("svg.lineplot-svg"));
+  if (svgs.length === 0) {
+    alert("No plot available to save for this match.");
+    return;
+  }
+
+  const scale = 2;
+  const cardW = 420, cardH = 235, pad = 20, headerH = 52;
+  const totalW = pad * 2 + cardW * svgs.length + (svgs.length - 1) * 16;
+  const totalH = headerH + cardH + pad;
+  const canvas = document.createElement("canvas");
+  canvas.width = totalW * scale;
+  canvas.height = totalH * scale;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.scale(scale, scale);
+
+  const isLight = Boolean(document.documentElement && document.documentElement.dataset && document.documentElement.dataset.theme === "light");
+  ctx.fillStyle = isLight ? "#f2faf4" : "#0d1117";
+  ctx.fillRect(0, 0, totalW, totalH);
+
+  const p1 = (matchData && matchData.player1) || "Player 1";
+  const p2 = (matchData && matchData.player2) || "Player 2";
+  const scoreStr = (matchData && typeof matchData.legsP1 === "number") ? ` (${matchData.legsP1} - ${matchData.legsP2})` : "";
+  ctx.fillStyle = isLight ? "#132418" : "#f0f6fc";
+  ctx.font = "bold 15px system-ui, -apple-system, sans-serif";
+  ctx.fillText(`${p1} vs ${p2}${scoreStr}`, pad, 24);
+
+  ctx.fillStyle = isLight ? "#d93025" : "#f2b84b";
+  ctx.beginPath(); ctx.arc(pad + 6, 40, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = isLight ? "#132418" : "#c9d1d9";
+  ctx.font = "12px system-ui, -apple-system, sans-serif";
+  ctx.fillText(p1, pad + 16, 44);
+  const p1Width = ctx.measureText(p1).width;
+
+  const p2X = pad + 32 + p1Width;
+  ctx.fillStyle = isLight ? "#1f8a3b" : "#3fb68b";
+  ctx.beginPath(); ctx.arc(p2X + 6, 40, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = isLight ? "#132418" : "#c9d1d9";
+  ctx.fillText(p2, p2X + 16, 44);
+
+  const titles = Array.from(containerEl.querySelectorAll(".lineplot-title")).map(el => el.textContent || "");
+  const loadSvg = (svgEl) => new Promise((resolve, reject) => {
+    const clone = svgEl.cloneNode(true);
+    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    const svgStr = new XMLSerializer().serializeToString(clone);
+    const url = URL.createObjectURL(new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" }));
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = (err) => { URL.revokeObjectURL(url); reject(err); };
+    img.src = url;
+  });
+
+  Promise.all(svgs.map(loadSvg)).then(imgs => {
+    imgs.forEach((img, idx) => {
+      const x = pad + idx * (cardW + 16);
+      const y = headerH;
+      ctx.fillStyle = isLight ? "#ffffff" : "#161b22";
+      ctx.strokeStyle = isLight ? "#c5e1cd" : "#30363d";
+      ctx.lineWidth = 1;
+      ctx.fillRect(x, y, cardW, cardH);
+      ctx.strokeRect(x, y, cardW, cardH);
+
+      ctx.fillStyle = isLight ? "#4b6653" : "#8b949e";
+      ctx.font = "bold 11px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(titles[idx] || "", x + cardW / 2, y + 16);
+      ctx.textAlign = "left";
+      const dw = cardW - 20, dh = dw * (img.naturalHeight && img.naturalWidth ? img.naturalHeight / img.naturalWidth : 0.52);
+      ctx.drawImage(img, x + 10, y + 22, dw, Math.min(dh, cardH - 28));
+    });
+
+    canvas.toBlob(blob => {
+      if (blob) App.downloadFile(`${App.getMatchFileStem(matchData || {})}_plot.png`, blob, "image/png");
+    }, "image/png");
+  }).catch(() => {});
 };
 
 App.saveRecentMatchHistory = function(match) {
   if (!match || !match.isFinished || match._savedToRecentHistory) return;
   try {
     const key = "darts_recent_matches";
-    const list = JSON.parse(localStorage.getItem(key) || "[]");
+    const list = App.getRecentMatchHistory();
     const entry = {
       id: match.id,
+      matchId: match.id,
+      stage: App.currentTournamentMatch ? (App.currentTournamentMatch.stage || "tournament") : "quick",
+      stageName: App.currentTournamentMatch ? (App.currentTournamentMatch.stageName || "Tournament") : "Quick Match",
       timestamp: Date.now(),
       player1: match.player1,
       player2: match.player2,
@@ -295,15 +519,32 @@ App.handleMatchFinish = function(state) {
   `;
   document.getElementById("modal-match-stats-details").innerHTML = rowHtml(state.player1, s1) + rowHtml(state.player2, s2);
 
+  const matchSnapshot = {
+    id: state.id,
+    timestamp: Date.now(),
+    player1: state.player1,
+    player2: state.player2,
+    startingScore: state.startingScore,
+    doubleOut: state.doubleOut,
+    legsP1: state.legsP1,
+    legsP2: state.legsP2,
+    winner: state.winner,
+    p1Stats: s1,
+    p2Stats: s2,
+    throws: App.activeMatch ? App.activeMatch.getMatchThrows() : []
+  };
+
   const chartEl = document.getElementById("modal-match-finish-chart");
-  if (chartEl && App.activeMatch) {
-    App.renderMatchLinePlot(chartEl, {
-      player1: state.player1,
-      player2: state.player2,
-      startingScore: state.startingScore,
-      throws: App.activeMatch.getMatchThrows()
-    });
+  if (chartEl) {
+    App.renderMatchLinePlot(chartEl, matchSnapshot);
   }
+  const btnCsv = document.getElementById("btn-finish-save-csv");
+  const btnJson = document.getElementById("btn-finish-save-json");
+  const btnPlot = document.getElementById("btn-finish-save-plot");
+  if (btnCsv) btnCsv.onclick = () => App.downloadMatchCSV(matchSnapshot);
+  if (btnJson) btnJson.onclick = () => App.downloadMatchJSON(matchSnapshot);
+  if (btnPlot) btnPlot.onclick = () => App.downloadPlotPNG(chartEl, matchSnapshot);
+
   if (App.activeMatch) App.saveRecentMatchHistory(App.activeMatch);
   modal.style.display = "flex";
 };

@@ -4,6 +4,7 @@
       --bg-input: #21262d;
       --border: #30363d;
       --text-main: #f0f6fc;
+      --text: #f0f6fc;
       --text-muted: #8b949e;
       --accent: #238636;
       --accent-hover: #2ea043;
@@ -11,6 +12,21 @@
       --accent-gold: #d29922;
       --accent-blue: #1f6feb;
       --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    html[data-theme="light"] {
+      --bg-main: #f2faf4;
+      --bg-card: #ffffff;
+      --bg-input: #e6f4ea;
+      --border: #c5e1cd;
+      --text-main: #132418;
+      --text: #132418;
+      --text-muted: #4b6653;
+      --accent: #1f8a3b;
+      --accent-hover: #28a745;
+      --accent-red: #d93025;
+      --accent-gold: #c47f00;
+      --accent-blue: #1a66d6;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -1984,4 +2000,141 @@
   .lineplot-grid {
     grid-template-columns: 1fr;
   }
+}
+
+
+/* ---- Nicer match plots ---- */
+.lineplot-legend { gap: 0.6rem; flex-wrap: wrap; }
+.lineplot-chip {
+  display: inline-flex; align-items: center; gap: 0.45rem;
+  padding: 0.3rem 0.7rem; border: 1px solid var(--border);
+  border-radius: 999px; background: rgba(255,255,255,0.03);
+  font-size: 0.82rem; font-weight: 500;
+}
+.lineplot-chip i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.lineplot-chip b { font-weight: 700; }
+.lineplot-chip em { font-style: normal; color: var(--text-muted); font-size: 0.76rem; }
+.lineplot-chip em.bust { color: var(--accent-red); }
+.lineplot-card {
+  background: linear-gradient(180deg, rgba(255,255,255,0.035), rgba(255,255,255,0.01));
+  border-radius: 12px; padding: 0.7rem 0.8rem 0.5rem;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.25);
+}
+.lineplot-title { font-size: 0.85rem; letter-spacing: 0.02em; color: var(--text); text-align: left; padding-left: 0.2rem; }
+.lineplot-note { margin-top: 0.55rem; font-size: 0.72rem; color: var(--text-muted); text-align: center; }
+.lineplot-svg circle:hover { filter: brightness(1.25); }
+
+
+/* ==================== LIGHT MODE OVERRIDES ==================== */
+.theme-toggle-btn {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.82rem;
+  margin-left: 0.35rem;
+}
+
+html[data-theme="light"] body {
+  background: linear-gradient(180deg, #f7fcf8 0%, #eaf6ed 100%);
+}
+
+html[data-theme="light"] header.app-header {
+  background-color: #ffffff;
+  box-shadow: 0 1px 6px rgba(20, 60, 32, 0.07);
+}
+
+html[data-theme="light"] .card,
+html[data-theme="light"] .welcome-card,
+html[data-theme="light"] .group-card,
+html[data-theme="light"] .modal-content {
+  box-shadow: 0 4px 18px rgba(19, 36, 24, 0.08);
+}
+
+html[data-theme="light"] .modal-overlay {
+  background: rgba(19, 36, 24, 0.45);
+}
+
+html[data-theme="light"] .welcome-card:nth-child(1) { border-top: 3px solid var(--accent); }
+html[data-theme="light"] .welcome-card:nth-child(2) { border-top: 3px solid var(--accent-red); }
+html[data-theme="light"] .welcome-card:nth-child(3) { border-top: 3px solid var(--accent-blue); }
+html[data-theme="light"] .welcome-card:nth-child(4) { border-top: 3px solid var(--accent-gold); }
+
+html[data-theme="light"] .btn-secondary {
+  background: #e6f4ea;
+  color: var(--text-main);
+  border-color: #b8dac1;
+}
+
+html[data-theme="light"] .btn-secondary:hover {
+  background: #d5ecd9;
+}
+
+html[data-theme="light"] .btn-gold {
+  color: #ffffff;
+}
+
+html[data-theme="light"] .target-btn,
+html[data-theme="light"] .mult-btn,
+html[data-theme="light"] .common-btn,
+html[data-theme="light"] .rem-mult-btn,
+html[data-theme="light"] .rem-common-btn,
+html[data-theme="light"] .remote-waiting-box h3,
+html[data-theme="light"] .player-score-val,
+html[data-theme="light"] .sp-score,
+html[data-theme="light"] .fixture-score-badge,
+html[data-theme="light"] .bracket-match-p,
+html[data-theme="light"] .rem-score-val {
+  color: var(--text-main);
+}
+
+html[data-theme="light"] .target-btn.bull {
+  background: rgba(31, 138, 59, 0.14);
+  border-color: var(--accent);
+  color: #145c27;
+}
+
+html[data-theme="light"] .target-btn.d-bull {
+  background: rgba(217, 48, 37, 0.13);
+  border-color: var(--accent-red);
+  color: #a51d15;
+}
+
+html[data-theme="light"] .mult-btn.active,
+html[data-theme="light"] .rem-mult-btn.active,
+html[data-theme="light"] .stats-tab-btn.active {
+  color: #ffffff;
+}
+
+html[data-theme="light"] .score-card.active-turn,
+html[data-theme="light"] .player-card.active-turn {
+  background: linear-gradient(180deg, #ffffff 0%, #e4f7e8 100%);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(31, 138, 59, 0.18);
+}
+
+html[data-theme="light"] table.stats-table tr:hover td {
+  background: rgba(31, 138, 59, 0.06);
+}
+
+html[data-theme="light"] .fixture-card:hover {
+  border-color: var(--accent);
+}
+
+html[data-theme="light"] .qualifying-row {
+  background: rgba(31, 138, 59, 0.09);
+}
+
+html[data-theme="light"] .lineplot-card {
+  background: #ffffff;
+  border-color: var(--border);
+  box-shadow: 0 2px 10px rgba(19, 36, 24, 0.07);
+}
+
+html[data-theme="light"] .lineplot-chip {
+  background: #ffffff;
+}
+
+html[data-theme="light"] .stats-match-item.active {
+  background: rgba(31, 138, 59, 0.12);
+  border-color: var(--accent);
 }
