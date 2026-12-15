@@ -17,9 +17,10 @@ import time
 import base64
 import socket
 import queue
+import posixpath
 import threading
 from datetime import datetime
-from urllib.parse import urlparse, parse_qs, unquote, quote
+from urllib.parse import urlparse, parse_qs, quote
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
@@ -365,12 +366,14 @@ class DatasetManager:
         with self.lock:
             files_to_remove = set(self.commit_history.pop(visit_key, []))
             self.committed_info.pop(visit_key, None)
-            if not files_to_remove and visit_key:
-                m = re.match(r"^(.+)_L(\d+)_V(\d+)$", str(visit_key))
-                if m and os.path.exists(self.images_dir):
-                    clean_m = re.sub(r"[^a-zA-Z0-9_-]", "", m.group(1))
-                    token = f"_{clean_m}_L{int(m.group(2))}_V{int(m.group(3)):02d}_"
-                    files_to_remove = {fn for fn in os.listdir(self.images_dir) if token in fn}
+            m_vk = re.match(r"^(.+)_L(\d+)_V(\d+)$", str(visit_key or ""))
+            vk_match_id = m_vk.group(1) if m_vk else ""
+            vk_leg_index = int(m_vk.group(2)) if m_vk else 1
+            vk_visit_number = int(m_vk.group(3)) if m_vk else 1
+            if not files_to_remove and m_vk and os.path.exists(self.images_dir):
+                clean_m = re.sub(r"[^a-zA-Z0-9_-]", "", vk_match_id)
+                token = f"_{clean_m}_L{vk_leg_index}_V{vk_visit_number:02d}_"
+                files_to_remove = {fn for fn in os.listdir(self.images_dir) if token in fn}
             if not files_to_remove:
                 return False
 
@@ -389,6 +392,9 @@ class DatasetManager:
                             "timestamp": "",
                             "captured_at": now_ts + idx * 0.001,
                             "version": str(int(now_ts * 1000)),
+                            "match_id": vk_match_id,
+                            "leg_index": vk_leg_index,
+                            "visit_number": vk_visit_number,
                             "meta": {}
                         }
                         os.remove(fpath)
@@ -404,11 +410,12 @@ class DatasetManager:
                         with open(meta_p, "w", encoding="utf-8") as f:
                             json.dump({
                                 "visit_key": visit_key,
-                                "match_id": "",
-                                "leg_index": 1,
-                                "visit_number": 1,
+                                "match_id": vk_match_id,
+                                "leg_index": vk_leg_index,
+                                "visit_number": vk_visit_number,
                                 "dart_index": idx,
-                                "timestamp": r_item.get("timestamp", "")
+                                "timestamp": r_item.get("timestamp", ""),
+                                "captured_at": r_item.get("captured_at")
                             }, f)
                     except Exception:
                         pass
@@ -473,6 +480,80 @@ class DatasetManager:
         with self.lock:
             d = self.staged.get(visit_key, {}).get(self._safe_int(dart_idx, 1))
             return d.get("image_bytes") if d else None
+
+    def get_saved_image(self, filename):
+        if not filename or os.path.basename(filename) != filename or not filename.endswith(".jpg"):
+            return None
+        base_real = os.path.realpath(self.images_dir)
+        target_real = os.path.realpath(os.path.join(self.images_dir, filename))
+        if not target_real.startswith(base_real + os.sep) or not os.path.isfile(target_real):
+            return None
+        try:
+            with open(target_real, "rb") as f:
+                return f.read()
+        except Exception:
+            return None
+
+    def get_recent_visits(self, limit=15):
+        limit = max(1, min(self._safe_int(limit, 15), 50))
+        with self.lock:
+            if not os.path.exists(self.jsonl_path):
+                return []
+            records = []
+            try:
+                with open(self.jsonl_path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        s = line.strip()
+                        if not s:
+                            continue
+                        try:
+                            records.append(json.loads(s))
+                        except Exception:
+                            pass
+            except Exception:
+                return []
+
+        visits = []
+        visit_map = {}
+        for rec in reversed(records):
+            m_id = rec.get("match_id", "")
+            leg = rec.get("leg", 1)
+            vis = rec.get("visit", 1)
+            vk = f"{m_id}_L{leg}_V{vis}"
+            fname = rec.get("filename", "")
+            has_file = bool(fname and os.path.basename(fname) == fname and os.path.isfile(os.path.join(self.images_dir, fname)))
+            if not has_file:
+                continue
+            if vk not in visit_map:
+                if len(visits) >= limit:
+                    break
+                entry = {
+                    "visitKey": vk,
+                    "matchId": m_id,
+                    "leg": leg,
+                    "visit": vis,
+                    "player": rec.get("player", ""),
+                    "visitTotal": rec.get("visit_total", 0),
+                    "enteredScore": rec.get("entered_score", rec.get("visit_total", 0)),
+                    "outcome": rec.get("outcome", "NORMAL"),
+                    "isBust": bool(rec.get("is_bust")),
+                    "timestamp": rec.get("timestamp", ""),
+                    "darts": []
+                }
+                visit_map[vk] = entry
+                visits.append(entry)
+            visit_map[vk]["darts"].append({
+                "dartIndex": rec.get("dart_index", 1),
+                "label": rec.get("dart_label", ""),
+                "score": rec.get("dart_score", ""),
+                "multiplier": rec.get("dart_multiplier", 1),
+                "filename": fname,
+                "imageUrl": f"/api/dataset/image?file={quote(fname, safe='')}"
+            })
+
+        for v in visits:
+            v["darts"].sort(key=lambda d: self._safe_int(d.get("dartIndex"), 1))
+        return visits
 
     def reset_visit(self, visit_key=None):
         with self.lock:
@@ -558,11 +639,33 @@ def ensure_tls_cert(tls_dir, ips):
 
 # Thread-safe event hub for SSE clients
 class EventHub:
+    MAX_PREVIEW_BYTES = 512 * 1024
+
     def __init__(self):
         self.lock = threading.Lock()
         self.listeners = set()
         self.latest_state = None
         self.latest_camera_state = None
+        self.preview_cond = threading.Condition()
+        self.preview_bytes = None
+        self.preview_seq = 0
+        self.preview_ts = 0.0
+
+    def set_preview(self, frame_bytes):
+        if not frame_bytes or len(frame_bytes) > self.MAX_PREVIEW_BYTES:
+            return False
+        with self.preview_cond:
+            self.preview_bytes = frame_bytes
+            self.preview_seq += 1
+            self.preview_ts = time.time()
+            self.preview_cond.notify_all()
+        return True
+
+    def wait_preview(self, last_seq, timeout=2.0):
+        with self.preview_cond:
+            if self.preview_seq == last_seq:
+                self.preview_cond.wait(timeout=timeout)
+            return self.preview_bytes, self.preview_seq, self.preview_ts
 
     def add_listener(self, q):
         with self.lock:
@@ -753,7 +856,8 @@ class MiniQR:
             ver_info = cls.VERSIONS[-1]
             data = data[:ver_info[3]]
 
-        version, total_cw, ec_cw, data_cw_count = ver_info
+        version, total_cw, ec_cw, _cap = ver_info
+        data_cw_count = total_cw - ec_cw
         size = 17 + version * 4
 
         # Mode indicator for byte: 0100 (4 bits)
@@ -777,10 +881,21 @@ class MiniQR:
             pad_idx += 1
 
         data_bytes = [int(bits[i:i+8], 2) for i in range(0, len(bits), 8)]
-        gen_poly = cls.rs_generator(ec_cw)
-        to_encode = data_bytes + [0] * ec_cw
-        ec_bytes = cls.poly_mod(to_encode, gen_poly)
-        all_codewords = data_bytes + ec_bytes
+        if version == 6:
+            # Version 6-L uses 2 interleaved RS blocks of (68 data + 18 EC)
+            gen_poly = cls.rs_generator(18)
+            b1_data, b2_data = data_bytes[:68], data_bytes[68:]
+            b1_ec = cls.poly_mod(b1_data + [0] * 18, gen_poly)
+            b2_ec = cls.poly_mod(b2_data + [0] * 18, gen_poly)
+            all_codewords = (
+                [x for pair in zip(b1_data, b2_data) for x in pair]
+                + [x for pair in zip(b1_ec, b2_ec) for x in pair]
+            )
+        else:
+            gen_poly = cls.rs_generator(ec_cw)
+            to_encode = data_bytes + [0] * ec_cw
+            ec_bytes = cls.poly_mod(to_encode, gen_poly)
+            all_codewords = data_bytes + ec_bytes
 
         # Convert to bitstream
         final_bits = "".join(f"{b:08b}" for b in all_codewords)
@@ -954,7 +1069,7 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
         # Suppress noisy SSE poll logs; keep startup and errors visible
         try:
             msg = format % args if args else format
-            if "/api/events" in msg or "/api/message" in msg:
+            if "/api/events" in msg or "/api/message" in msg or "/api/camera/preview" in msg:
                 return
         except Exception:
             pass
@@ -970,6 +1085,50 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
         if self.path.split("?")[0].endswith((".js", ".css", ".html", "/")):
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
+
+    def _send_bytes(self, status, ctype, data, cache=None):
+        self.send_response(status)
+        if ctype:
+            self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        if cache is not None:
+            self.send_header("Cache-Control", cache)
+        self.send_cors_headers()
+        self.end_headers()
+        if data:
+            self.wfile.write(data)
+
+    def _send_json(self, obj, status=200, cache=None):
+        body = json.dumps(obj).encode("utf-8")
+        self._send_bytes(status, "application/json", body, cache=cache)
+
+    def _read_body(self, max_bytes=10 * 1024 * 1024):
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            content_len = int(raw_len)
+        except (ValueError, TypeError):
+            self._send_json({"status": "error", "message": "Invalid Content-Length"}, status=400)
+            return None
+        if content_len < 0:
+            self._send_json({"status": "error", "message": "Invalid Content-Length"}, status=400)
+            return None
+        if content_len > max_bytes:
+            self._send_json({"status": "error", "message": "Payload too large"}, status=413)
+            return None
+        return self.rfile.read(content_len) if content_len > 0 else b""
+
+    @staticmethod
+    def _is_allowed_static_path(raw_path):
+        if "%" in raw_path or "\\" in raw_path:
+            return False
+        raw_parts = [p for p in raw_path.split("/") if p]
+        if any(p in (".", "..") or p.startswith(".") for p in raw_parts):
+            return False
+        norm_path = "/" if raw_path == "/" else posixpath.normpath(raw_path)
+        if norm_path in ("/", "/index.html", "/bust.png", "/bust.jpg"):
+            return True
+        parts = [p for p in norm_path.split("/") if p]
+        return len(parts) >= 2 and parts[0] in ("css", "js")
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -989,13 +1148,7 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                 "cameraUrls": [f"https://{ip}:{HTTPS_PORT}/?screen=camera" for ip in ips] if https_running else [f"http://{ip}:{PORT}/?screen=camera" for ip in ips],
                 "cameraHttpUrls": [f"http://{ip}:{PORT}/?screen=camera" for ip in ips]
             }
-            body = json.dumps(info).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_cors_headers()
-            self.end_headers()
-            self.wfile.write(body)
+            self._send_json(info)
             return
 
         if parsed.path == "/api/state":
@@ -1004,14 +1157,53 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                     "gameState": hub.latest_state,
                     "cameraState": hub.latest_camera_state
                 }
-            body = json.dumps(payload).encode("utf-8")
+            self._send_json(payload, cache="no-store")
+            return
+
+        if parsed.path == "/api/camera/stream":
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
             self.send_cors_headers()
             self.end_headers()
-            self.wfile.write(body)
+            last_seq = -1
+            last_frame_at = time.time()
+            try:
+                while True:
+                    frame, seq, ts = hub.wait_preview(last_seq, timeout=2.0)
+                    now = time.time()
+                    if not frame or seq == last_seq or (now - ts) > 10.0:
+                        if (now - last_frame_at) > 10.0:
+                            break
+                        continue
+                    last_seq = seq
+                    last_frame_at = now
+                    header = (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
+                    )
+                    self.wfile.write(header + frame + b"\r\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ssl.SSLError, OSError):
+                pass
+            return
+
+        if parsed.path == "/api/dataset/recent":
+            query = parse_qs(parsed.query)
+            limit = query.get("limit", ["15"])[0]
+            self._send_json({"visits": dataset_mgr.get_recent_visits(limit)}, cache="no-store")
+            return
+
+        if parsed.path == "/api/dataset/image":
+            query = parse_qs(parsed.query)
+            fname = query.get("file", [""])[0]
+            img_bytes = dataset_mgr.get_saved_image(fname)
+            if not img_bytes:
+                self._send_bytes(404, None, b"")
+                return
+            self._send_bytes(200, "image/jpeg", img_bytes, cache="max-age=60")
             return
 
         if parsed.path == "/api/camera/thumb":
@@ -1020,17 +1212,9 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
             dart_idx = query.get("dart", ["1"])[0]
             img_bytes = dataset_mgr.get_staged_image(vk, dart_idx)
             if not img_bytes:
-                self.send_response(404)
-                self.send_cors_headers()
-                self.end_headers()
+                self._send_bytes(404, None, b"")
                 return
-            self.send_response(200)
-            self.send_header("Content-Type", "image/jpeg")
-            self.send_header("Content-Length", str(len(img_bytes)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_cors_headers()
-            self.end_headers()
-            self.wfile.write(img_bytes)
+            self._send_bytes(200, "image/jpeg", img_bytes, cache="no-store")
             return
 
         if parsed.path == "/api/camera/state":
@@ -1038,13 +1222,7 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
             vk = query.get("visitKey", [""])[0]
             count = dataset_mgr.get_staged_count(vk)
             thumbs = dataset_mgr.get_staged_thumbs(vk)
-            body = json.dumps({"status": "ok", "visitKey": vk, "capturedDarts": count, "thumbs": thumbs}).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_cors_headers()
-            self.end_headers()
-            self.wfile.write(body)
+            self._send_json({"status": "ok", "visitKey": vk, "capturedDarts": count, "thumbs": thumbs})
             return
 
         if parsed.path == "/api/qr":
@@ -1053,13 +1231,7 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
             if not data_val:
                 data_val = f"http://127.0.0.1:{PORT}/?screen=remote"
             svg_content = MiniQR.to_svg(data_val).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "image/svg+xml")
-            self.send_header("Content-Length", str(len(svg_content)))
-            self.send_header("Cache-Control", "no-cache")
-            self.send_cors_headers()
-            self.end_headers()
-            self.wfile.write(svg_content)
+            self._send_bytes(200, "image/svg+xml", svg_content, cache="no-cache")
             return
 
         if parsed.path == "/api/events":
@@ -1099,37 +1271,44 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                 hub.remove_listener(client_queue)
             return
 
-        # Serve static files
+        # Serve static files (allowlist only)
+        if not self._is_allowed_static_path(parsed.path):
+            self.send_response(404)
+            self.end_headers()
+            return
         super().do_GET()
 
     def do_POST(self):
         parsed = urlparse(self.path)
         if parsed.path == "/api/message":
-            content_len = int(self.headers.get("Content-Length", 0))
-            body_bytes = self.rfile.read(content_len)
+            body_bytes = self._read_body(1024 * 1024)
+            if body_bytes is None:
+                return
             try:
                 message = json.loads(body_bytes.decode("utf-8"))
                 hub.broadcast(message)
-                resp = json.dumps({"status": "ok"}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(resp)))
-                self.send_cors_headers()
-                self.end_headers()
-                self.wfile.write(resp)
+                self._send_json({"status": "ok"})
             except Exception as e:
-                err = json.dumps({"status": "error", "message": str(e)}).encode("utf-8")
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(err)))
-                self.send_cors_headers()
-                self.end_headers()
-                self.wfile.write(err)
+                self._send_json({"status": "error", "message": str(e)}, status=400)
+            return
+
+        if parsed.path == "/api/camera/preview":
+            body_bytes = self._read_body(EventHub.MAX_PREVIEW_BYTES)
+            if body_bytes is None:
+                return
+            if not body_bytes:
+                self._send_bytes(400, None, b"")
+                return
+            hub.set_preview(body_bytes)
+            self.send_response(204)
+            self.send_cors_headers()
+            self.end_headers()
             return
 
         if parsed.path == "/api/capture":
-            content_len = int(self.headers.get("Content-Length", 0))
-            body_bytes = self.rfile.read(content_len)
+            body_bytes = self._read_body(10 * 1024 * 1024)
+            if body_bytes is None:
+                return
             try:
                 data = json.loads(body_bytes.decode("utf-8"))
                 img_str = data.get("imageBase64", "")
@@ -1157,26 +1336,15 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                         "thumbs": dataset_mgr.get_staged_thumbs(vk)
                     }
                 })
-                resp = json.dumps({"status": "ok", "dartIndex": d_idx, "capturedDarts": cnt}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(resp)))
-                self.send_cors_headers()
-                self.end_headers()
-                self.wfile.write(resp)
+                self._send_json({"status": "ok", "dartIndex": d_idx, "capturedDarts": cnt})
             except Exception as e:
-                err = json.dumps({"status": "error", "message": str(e)}).encode("utf-8")
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(err)))
-                self.send_cors_headers()
-                self.end_headers()
-                self.wfile.write(err)
+                self._send_json({"status": "error", "message": str(e)}, status=400)
             return
 
         if parsed.path == "/api/dataset/commit_visit":
-            content_len = int(self.headers.get("Content-Length", 0))
-            body_bytes = self.rfile.read(content_len)
+            body_bytes = self._read_body(20 * 1024 * 1024)
+            if body_bytes is None:
+                return
             try:
                 data = json.loads(body_bytes.decode("utf-8"))
                 vk = data.get("visitKey", "")
@@ -1225,26 +1393,15 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                         "dartsCount": data.get("dartsCount", 3)
                     }
                 })
-                resp = json.dumps({"status": "ok", "savedCount": len(saved), "files": saved}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(resp)))
-                self.send_cors_headers()
-                self.end_headers()
-                self.wfile.write(resp)
+                self._send_json({"status": "ok", "savedCount": len(saved), "files": saved})
             except Exception as e:
-                err = json.dumps({"status": "error", "message": str(e)}).encode("utf-8")
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(err)))
-                self.send_cors_headers()
-                self.end_headers()
-                self.wfile.write(err)
+                self._send_json({"status": "error", "message": str(e)}, status=400)
             return
 
         if parsed.path == "/api/dataset/undo_visit":
-            content_len = int(self.headers.get("Content-Length", 0))
-            body_bytes = self.rfile.read(content_len)
+            body_bytes = self._read_body(1024 * 1024)
+            if body_bytes is None:
+                return
             try:
                 data = json.loads(body_bytes.decode("utf-8"))
                 vk = data.get("visitKey", "")
@@ -1258,26 +1415,15 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                         "undone": True
                     }
                 })
-                resp = json.dumps({"status": "ok", "undone": ok}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(resp)))
-                self.send_cors_headers()
-                self.end_headers()
-                self.wfile.write(resp)
+                self._send_json({"status": "ok", "undone": ok})
             except Exception as e:
-                err = json.dumps({"status": "error", "message": str(e)}).encode("utf-8")
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(err)))
-                self.send_cors_headers()
-                self.end_headers()
-                self.wfile.write(err)
+                self._send_json({"status": "error", "message": str(e)}, status=400)
             return
 
         if parsed.path == "/api/camera/reset":
-            content_len = int(self.headers.get("Content-Length", 0))
-            body_bytes = self.rfile.read(content_len) if content_len > 0 else b"{}"
+            body_bytes = self._read_body(1024 * 1024)
+            if body_bytes is None:
+                return
             try:
                 data = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
                 vk = data.get("visitKey")
@@ -1303,21 +1449,9 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                             "reset": True
                         }
                     })
-                resp = json.dumps({"status": "ok"}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(resp)))
-                self.send_cors_headers()
-                self.end_headers()
-                self.wfile.write(resp)
+                self._send_json({"status": "ok"})
             except Exception as e:
-                err = json.dumps({"status": "error", "message": str(e)}).encode("utf-8")
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(err)))
-                self.send_cors_headers()
-                self.end_headers()
-                self.wfile.write(err)
+                self._send_json({"status": "error", "message": str(e)}, status=400)
             return
 
         self.send_response(404)
@@ -1377,6 +1511,7 @@ def run_server():
     print("=" * 60)
     print(f"🖥️  Main Host UI:      http://localhost:{PORT}")
     print(f"📺  TV Spectator:       http://localhost:{PORT}/?screen=display")
+    print(f"🔍  Camera Inspector:   http://localhost:{PORT}/?screen=inspector")
     print("-" * 60)
     print(f"📱 Remote Scorer QR:  {remote_url}")
     try:

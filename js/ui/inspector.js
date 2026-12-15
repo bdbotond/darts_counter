@@ -1,0 +1,237 @@
+// PC Camera Inspector controller (4th nav tab & standalone ?screen=inspector)
+window.App = window.App || {};
+
+App.initInspector = function(standalone = false) {
+  let isActive = false;
+  let retryTimer = null;
+  let liveCheckTimer = null;
+
+  const liveImg = document.getElementById("insp-live-img");
+  const placeholder = document.getElementById("insp-live-placeholder");
+  const streamBadge = document.getElementById("insp-stream-badge");
+  const visitBadge = document.getElementById("insp-visit-badge");
+  const btnOpenTab = document.getElementById("insp-btn-open-tab");
+  const btnResetTurn = document.getElementById("insp-btn-reset-turn");
+  const btnRefreshHistory = document.getElementById("insp-btn-refresh-history");
+  const btnFit = document.getElementById("insp-btn-fit");
+  const mainContainer = document.querySelector("#main-app-container > main.container");
+
+  function setStreamState(live) {
+    if (liveImg) liveImg.classList.toggle("is-live", Boolean(live));
+    if (placeholder) placeholder.style.display = live ? "none" : "flex";
+    if (streamBadge) {
+      streamBadge.textContent = live ? "🟢 Live Camera Stream" : "⏳ Waiting for camera stream...";
+      streamBadge.className = `cam-badge ${live ? "cam-badge-ready" : "cam-badge-waiting"}`;
+    }
+  }
+
+  function startStream() {
+    if (!liveImg || !isActive) return;
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    if (liveCheckTimer) { clearInterval(liveCheckTimer); liveCheckTimer = null; }
+    const base = (App.sync && App.sync.serverBase) || "";
+    liveImg.onload = () => setStreamState(true);
+    liveImg.onerror = () => {
+      setStreamState(false);
+      if (isActive) {
+        retryTimer = setTimeout(startStream, 2000);
+      }
+    };
+    liveImg.src = `${base}/api/camera/stream?t=${Date.now()}`;
+    liveCheckTimer = setInterval(() => {
+      if (!isActive) return;
+      if (liveImg.naturalWidth > 0) setStreamState(true);
+    }, 500);
+  }
+
+  function stopStream() {
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    if (liveCheckTimer) { clearInterval(liveCheckTimer); liveCheckTimer = null; }
+    if (liveImg) {
+      liveImg.onload = null;
+      liveImg.onerror = null;
+      liveImg.src = "";
+    }
+    setStreamState(false);
+  }
+
+  App.renderInspectorScore = function(state) {
+    const p1Box = document.getElementById("insp-p1-box");
+    const p2Box = document.getElementById("insp-p2-box");
+    const statusEl = document.getElementById("insp-match-status");
+
+    if (!state || !state.id || state.active === false) {
+      if (standalone) App.currentVisitKey = "";
+      if (visitBadge) visitBadge.textContent = "No Active Match";
+      if (statusEl) statusEl.textContent = "Waiting for match";
+      if (p1Box) p1Box.classList.remove("active-turn");
+      if (p2Box) p2Box.classList.remove("active-turn");
+      return;
+    }
+
+    const vk = state.activeVisitKey || `${state.id}_L${state.currentLegIndex || 1}_V${state.currentVisitNumber || 1}`;
+    if (standalone) App.currentVisitKey = vk;
+    if (visitBadge) visitBadge.textContent = vk;
+
+    const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+    setTxt("insp-p1-name", state.player1);
+    setTxt("insp-p2-name", state.player2);
+    setTxt("insp-p1-score", state.scores[0]);
+    setTxt("insp-p2-score", state.scores[1]);
+    setTxt("insp-p1-legs", `${state.legsP1} / ${state.legsToWin}`);
+    setTxt("insp-p2-legs", `${state.legsP2} / ${state.legsToWin}`);
+
+    if (statusEl) {
+      if (state.isFinished) statusEl.textContent = `🏆 Winner: ${state.winner}`;
+      else statusEl.textContent = `${state.currentTurn === 0 ? state.player1 : state.player2}'s Turn • Leg ${state.currentLegIndex || 1}`;
+    }
+    if (p1Box && p2Box) {
+      p1Box.classList.toggle("active-turn", !state.isFinished && state.currentTurn === 0);
+      p2Box.classList.toggle("active-turn", !state.isFinished && state.currentTurn === 1);
+    }
+  };
+
+  App.refreshInspectorHistory = async function() {
+    if (!isActive) return;
+    const listEl = document.getElementById("insp-saved-list");
+    const countEl = document.getElementById("insp-saved-count");
+    if (!listEl) return;
+
+    const base = (App.sync && App.sync.serverBase) || "";
+    try {
+      const res = await fetch(`${base}/api/dataset/recent?limit=15`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      const visits = Array.isArray(data.visits) ? data.visits : [];
+      if (countEl) countEl.textContent = `${visits.length} visit${visits.length === 1 ? "" : "s"}`;
+
+      if (!visits.length) {
+        listEl.innerHTML = `<div style="color: var(--text-muted); font-size: 0.85rem; text-align: center; padding: 1rem;">No saved labeled visits yet.</div>`;
+        return;
+      }
+
+      const esc = App.escapeHtml;
+      listEl.innerHTML = "";
+      const frag = document.createDocumentFragment();
+      visits.forEach(v => {
+        const row = document.createElement("div");
+        row.className = "insp-visit-row";
+        const scoreTag = v.isBust ? `BUST (${v.enteredScore})` : `${v.visitTotal} pts`;
+        const outcomeTag = v.outcome && v.outcome !== "NORMAL" ? ` • ${v.outcome}` : "";
+        row.innerHTML = `
+          <div class="insp-visit-head">
+            <strong>${esc(v.player || "Player")} <span style="color:var(--text-muted); font-weight:400;">L${v.leg} V${v.visit}</span></strong>
+            <span style="color:${v.isBust ? "var(--danger, #f85149)" : "var(--accent-gold)"}; font-weight:700;">${esc(scoreTag + outcomeTag)}</span>
+          </div>
+          <div class="insp-visit-darts"></div>
+        `;
+        const dartsWrap = row.querySelector(".insp-visit-darts");
+        (v.darts || []).forEach(d => {
+          const tile = document.createElement("div");
+          tile.className = "insp-dart-tile";
+          const imgUrl = d.imageUrl && d.imageUrl.startsWith("/") ? `${base}${d.imageUrl}` : (d.imageUrl || "");
+          if (imgUrl) {
+            const img = document.createElement("img");
+            img.src = imgUrl;
+            img.alt = d.label || `d${d.dartIndex}`;
+            img.loading = "lazy";
+            tile.appendChild(img);
+            tile.addEventListener("click", () => App.openCamLightbox && App.openCamLightbox(imgUrl));
+          }
+          const chip = document.createElement("span");
+          chip.className = "insp-dart-chip";
+          chip.textContent = `d${d.dartIndex}: ${d.label || "?"}`;
+          tile.appendChild(chip);
+          dartsWrap.appendChild(tile);
+        });
+        frag.appendChild(row);
+      });
+      listEl.appendChild(frag);
+    } catch (e) {}
+  };
+
+  async function syncStagedThumbs() {
+    const vk = (App.activeMatch && App.activeMatch.getActiveVisitKey)
+      ? App.activeMatch.getActiveVisitKey()
+      : (App.currentVisitKey || "");
+    if (!vk) {
+      App.renderCameraThumbStrip("insp", [null, null, null], true, true);
+      return;
+    }
+    const base = (App.sync && App.sync.serverBase) || "";
+    try {
+      const res = await fetch(`${base}/api/camera/state?visitKey=${encodeURIComponent(vk)}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (App.updateCameraBadge) App.updateCameraBadge(data);
+    } catch (e) {}
+  }
+
+  App.setInspectorActive = function(active) {
+    isActive = Boolean(active);
+    if (mainContainer) {
+      mainContainer.classList.toggle("insp-fullbleed", isActive);
+      mainContainer.classList.toggle("insp-standalone", isActive && standalone);
+    }
+    if (isActive) {
+      startStream();
+      if (App.activeMatch && App.activeMatch.getStatePayload) {
+        App.renderInspectorScore(App.activeMatch.getStatePayload());
+      } else {
+        App.renderInspectorScore(null);
+      }
+      syncStagedThumbs();
+      App.refreshInspectorHistory();
+    } else {
+      stopStream();
+    }
+  };
+
+  if (btnFit && liveImg) {
+    btnFit.addEventListener("click", () => {
+      const cover = liveImg.classList.toggle("fit-cover");
+      btnFit.textContent = cover ? "⤡ Fit" : "⤢ Fill";
+    });
+  }
+
+  if (btnOpenTab) {
+    if (standalone) {
+      btnOpenTab.style.display = "none";
+    } else {
+      btnOpenTab.addEventListener("click", () => {
+        const baseUrl = window.location.href.split("?")[0].split("#")[0];
+        window.open(`${baseUrl}?screen=inspector`, "DartsCameraInspector");
+      });
+    }
+  }
+
+  if (btnResetTurn) {
+    btnResetTurn.addEventListener("click", () => {
+      if (App.discardStagedDart) App.discardStagedDart(null);
+    });
+  }
+
+  if (btnRefreshHistory) {
+    btnRefreshHistory.addEventListener("click", () => App.refreshInspectorHistory());
+  }
+
+  if (standalone) {
+    const header = document.querySelector("#main-app-container .app-header");
+    if (header) header.style.display = "none";
+    document.querySelectorAll("#main-app-container main > section").forEach(s => { s.style.display = "none"; });
+    const viewEl = document.getElementById("view-inspector");
+    if (viewEl) viewEl.style.display = "block";
+
+    const sync = new SyncHub(false);
+    App.sync = sync;
+    sync.onState((state) => {
+      App.renderInspectorScore(state);
+      syncStagedThumbs();
+    });
+    sync.onCamera((payload) => {
+      if (App.updateCameraBadge) App.updateCameraBadge(payload);
+    });
+    sync.request();
+    App.setInspectorActive(true);
+  }
+};

@@ -14,13 +14,10 @@ App.initRemote = function() {
   App.sync = sync;
 
   let currentState = null;
+  let wasBullOffDue = false;
   let remoteNumVal = "";
   let remoteSelectedDoubleAttempts = 0;
   let remoteDartsCount = 3;
-
-  // 3-Dart keypad state
-  let remoteDarts = [];
-  let remoteMultiplier = 1;
 
   // Cache DOM elements
   const elWaiting = document.getElementById("remote-waiting");
@@ -64,99 +61,38 @@ App.initRemote = function() {
     }
   }
 
-  function setRemoteMultiplier(mult) {
-    remoteMultiplier = mult;
-    const s = document.getElementById("rem-mult-single");
-    const d = document.getElementById("rem-mult-double");
-    const t = document.getElementById("rem-mult-triple");
-    [s, d, t].forEach(b => b && b.classList.remove("active"));
-    if (mult === 1 && s) s.classList.add("active");
-    if (mult === 2 && d) d.classList.add("active");
-    if (mult === 3 && t) t.classList.add("active");
-  }
-
-  function getRemoteKeypadPreviewState() {
-    if (!currentState || !currentState.scores) return { ended: false, bust: false, won: false };
-    let running = currentState.scores[currentState.currentTurn];
-    const doubleOut = currentState.doubleOut !== false;
-    for (let i = 0; i < remoteDarts.length; i++) {
-      const d = remoteDarts[i];
-      const next = running - d.score;
-      if (doubleOut) {
-        if (next < 0 || next === 1 || (next === 0 && !d.isDouble)) return { ended: true, bust: true, won: false };
-        if (next === 0 && d.isDouble) return { ended: true, bust: false, won: true };
-      } else {
-        if (next < 0) return { ended: true, bust: true, won: false };
-        if (next === 0) return { ended: true, bust: false, won: true };
+  const keypadCtrl = App.createKeypadController({
+    prefix: "rem-",
+    totalId: "rem-keypad-total",
+    clearBtnId: "rem-btn-clear-keypad",
+    submitBtnId: "rem-btn-submit-keypad",
+    bull25Class: "rem-target-btn rem-bull-25",
+    bull50Class: "rem-target-btn rem-bull-50",
+    getScoreState: () => {
+      if (!currentState || !currentState.scores) return null;
+      return {
+        activeScore: currentState.scores[currentState.currentTurn],
+        doubleOut: currentState.doubleOut !== false
+      };
+    },
+    onCameraEarlyEnd: (payload) => {
+      if (sync && currentState) {
+        sync.sendCamera({ visitKey: currentState.activeVisitKey, ...payload });
       }
-      running = next;
-    }
-    return { ended: false, bust: false, won: false };
-  }
-
-  function updateKeypadSlots() {
-    const preview = getRemoteKeypadPreviewState();
-    for (let i = 1; i <= 3; i++) {
-      const slot = document.getElementById(`rem-slot-${i}`);
-      const val = document.getElementById(`rem-slot-val-${i}`);
-      const dart = remoteDarts[i - 1];
-      if (dart) {
-        if (val) val.textContent = dart.label;
-        if (slot) slot.classList.remove("active");
-      } else {
-        if (val) val.textContent = "-";
-        if (slot) {
-          if (!preview.ended && i === remoteDarts.length + 1) slot.classList.add("active");
-          else slot.classList.remove("active");
-        }
-      }
-    }
-    const total = remoteDarts.reduce((acc, d) => acc + d.score, 0);
-    const totalEl = document.getElementById("rem-keypad-total");
-    if (totalEl) {
-      if (preview.bust) totalEl.textContent = "BUST (0)";
-      else if (preview.won) totalEl.textContent = `${total} (CHECKOUT!)`;
-      else totalEl.textContent = total;
-    }
-  }
-
-  function resetRemoteKeypad() {
-    remoteDarts = [];
-    setRemoteMultiplier(1);
-    updateKeypadSlots();
-  }
-
-  function handleKeypadTarget(target) {
-    if (remoteDarts.length >= 3) return;
-    if (getRemoteKeypadPreviewState().ended) return;
-    let mult = remoteMultiplier;
-    let score = 0, isDouble = false, label = "";
-
-    if (target === 0) { score = 0; label = "Miss"; }
-    else if (target === 50) { score = 50; mult = 2; isDouble = true; label = "Bull"; }
-    else if (target === 25) { score = 25; mult = 1; label = "25"; }
-    else {
-      if (mult === 3) label = `T${target}`;
-      else if (mult === 2) { label = `D${target}`; isDouble = true; }
-      else label = `${target}`;
-      score = target * mult;
-    }
-
-    remoteDarts.push({ target, multiplier: mult, score, isDouble, label });
-    setRemoteMultiplier(1);
-    updateKeypadSlots();
-
-    const preview = getRemoteKeypadPreviewState();
-    if (preview.ended && sync && currentState) {
-      sync.sendCamera({
-        visitKey: currentState.activeVisitKey,
-        visitEndedEarly: true,
-        bust: preview.bust,
-        legWon: preview.won,
-        dartsCount: remoteDarts.length
+    },
+    onSubmit: ({ total, dartsCount, doubleAttempts, dartBreakdown }) => {
+      if (!currentState || currentState.isFinished) return false;
+      if (currentState.isBullOffDue) return false;
+      sync.sendAction({
+        type: "VISIT",
+        score: total,
+        dartsCount,
+        doubleAttempts,
+        dartBreakdown
       });
+      return true;
     }
-  }
+  });
 
   function evaluateBullOffState() {
     if (!elBoStatus) return;
@@ -213,7 +149,7 @@ App.initRemote = function() {
 
     // Double attempts and 1/2/3 darts selector bar visibility
     const activeScore = state.scores[state.currentTurn];
-    const canFinish = typeof isFinishPossible === "function" ? isFinishPossible(activeScore, state.doubleOut) : (activeScore <= 170);
+    const canFinish = isFinishPossible(activeScore, state.doubleOut);
     if (elDoublePrompt) {
       if (activeScore <= 180) {
         elDoublePrompt.style.display = "flex";
@@ -230,15 +166,27 @@ App.initRemote = function() {
     // Bull-off overlay
     if (elBullOffCard) {
       if (state.isBullOffDue) {
+        if (!wasBullOffDue) {
+          boThrows = { p1: null, p2: null };
+          if (elBoP1Val) elBoP1Val.textContent = "-";
+          if (elBoP2Val) elBoP2Val.textContent = "-";
+          if (elBoStatus) elBoStatus.textContent = "Record each player's throw at the Bull:";
+          document.querySelectorAll(".rem-bo-p1-btn, .rem-bo-p2-btn").forEach(b => b.classList.remove("selected"));
+        }
         elBullOffCard.style.display = "flex";
         document.getElementById("rem-bo-p1-name").textContent = state.player1;
         document.getElementById("rem-bo-p2-name").textContent = state.player2;
         document.getElementById("rem-btn-bo-leg-p1").textContent = `Award Leg: ${state.player1}`;
         document.getElementById("rem-btn-bo-leg-p2").textContent = `Award Leg: ${state.player2}`;
+        const btnBoMatchP1 = document.getElementById("rem-btn-bo-match-p1");
+        const btnBoMatchP2 = document.getElementById("rem-btn-bo-match-p2");
+        if (btnBoMatchP1) btnBoMatchP1.textContent = `🏆 Award Match: ${state.player1}`;
+        if (btnBoMatchP2) btnBoMatchP2.textContent = `🏆 Award Match: ${state.player2}`;
       } else {
         elBullOffCard.style.display = "none";
       }
     }
+    wasBullOffDue = Boolean(state.isBullOffDue);
 
     // Finish overlay
     if (elFinishCard) {
@@ -255,19 +203,20 @@ App.initRemote = function() {
   // --- Remote actions dispatcher ---
   function submitScore(score, isBust = false) {
     if (!currentState || currentState.isFinished) return;
+    if (currentState.isBullOffDue) return;
     const enteredVal = parseInt(score, 10) || 0;
     const num = isBust ? enteredVal : parseInt(score, 10);
     if (!isBust && (isNaN(num) || num < 0 || num > 180)) {
       alert("Score must be between 0 and 180");
       return;
     }
-    if (!isBust && typeof isValidThreeDartScore === "function" && !isValidThreeDartScore(num)) {
+    if (!isBust && !isValidThreeDartScore(num)) {
       alert(`Invalid score: ${num} cannot be scored with 3 darts.`);
       return;
     }
 
     const activeScore = currentState.scores[currentState.currentTurn];
-    const canFinish = typeof isFinishPossible === "function" ? isFinishPossible(activeScore, currentState.doubleOut) : (activeScore <= 170);
+    const canFinish = isFinishPossible(activeScore, currentState.doubleOut);
     const remaining = activeScore - num;
     if (!isBust && (remaining < 0 || (currentState.doubleOut && remaining === 1) || (remaining === 0 && !canFinish))) {
       isBust = true;
@@ -330,7 +279,7 @@ App.initRemote = function() {
         tabNum.classList.remove("active");
         viewNum.style.display = "none";
         viewKey.style.display = "flex";
-        updateKeypadSlots();
+        keypadCtrl.updateSlots();
       });
     }
 
@@ -365,7 +314,7 @@ App.initRemote = function() {
     }
 
     // Common quick-score buttons
-    document.querySelectorAll(".rem-common-btn").forEach(btn => {
+    document.querySelectorAll(".rem-common-btn[data-score]").forEach(btn => {
       btn.addEventListener("click", () => {
         const sc = btn.dataset.score;
         submitScore(sc, false);
@@ -407,97 +356,20 @@ App.initRemote = function() {
     }
 
     // --- 3-Dart Keypad Mode Listeners ---
-    const targetsGrid = document.getElementById("rem-keypad-targets");
-    if (targetsGrid) {
-      targetsGrid.innerHTML = "";
-      const frag = document.createDocumentFragment();
-      for (let i = 1; i <= 20; i++) {
-        const b = document.createElement("button");
-        b.className = "rem-target-btn";
-        b.textContent = i;
-        b.addEventListener("click", () => handleKeypadTarget(i));
-        frag.appendChild(b);
-      }
-      const miss = document.createElement("button");
-      miss.className = "rem-target-btn";
-      miss.textContent = "Miss (0)";
-      miss.addEventListener("click", () => handleKeypadTarget(0));
-      frag.appendChild(miss);
-
-      const bull25 = document.createElement("button");
-      bull25.className = "rem-target-btn rem-bull-25";
-      bull25.textContent = "25";
-      bull25.addEventListener("click", () => handleKeypadTarget(25));
-      frag.appendChild(bull25);
-
-      const bull50 = document.createElement("button");
-      bull50.className = "rem-target-btn rem-bull-50";
-      bull50.textContent = "Bull (50)";
-      bull50.addEventListener("click", () => handleKeypadTarget(50));
-      frag.appendChild(bull50);
-
-      targetsGrid.appendChild(frag);
-    }
-
-    const multS = document.getElementById("rem-mult-single");
-    const multD = document.getElementById("rem-mult-double");
-    const multT = document.getElementById("rem-mult-triple");
-    if (multS) multS.addEventListener("click", () => setRemoteMultiplier(1));
-    if (multD) multD.addEventListener("click", () => setRemoteMultiplier(2));
-    if (multT) multT.addEventListener("click", () => setRemoteMultiplier(3));
-
-    for (let i = 1; i <= 3; i++) {
-      const slot = document.getElementById(`rem-slot-${i}`);
-      if (slot) {
-        slot.addEventListener("click", () => {
-          if (remoteDarts.length >= i) {
-            remoteDarts.splice(i - 1);
-            updateKeypadSlots();
-          }
-        });
-      }
-    }
-
-    const btnClearKeypad = document.getElementById("rem-btn-clear-keypad");
-    if (btnClearKeypad) btnClearKeypad.addEventListener("click", resetRemoteKeypad);
-
-    const btnSubmitKeypad = document.getElementById("rem-btn-submit-keypad");
-    if (btnSubmitKeypad) {
-      btnSubmitKeypad.addEventListener("click", () => {
-        if (remoteDarts.length === 0 || !currentState || currentState.isFinished) return;
-        const total = remoteDarts.reduce((acc, d) => acc + d.score, 0);
-        const doubleAttempts = remoteDarts.filter(d => d.isDouble).length;
-        sync.sendAction({
-          type: "VISIT",
-          score: total,
-          dartsCount: remoteDarts.length,
-          doubleAttempts,
-          dartBreakdown: [...remoteDarts]
-        });
-        resetRemoteKeypad();
-      });
-    }
+    keypadCtrl.init();
 
     // --- Bull-off Modal Handlers ---
-    document.querySelectorAll(".rem-bo-p1-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".rem-bo-p1-btn").forEach(b => b.classList.remove("selected"));
-        btn.classList.add("selected");
-        boThrows.p1 = parseInt(btn.dataset.val, 10);
-        if (elBoP1Val) elBoP1Val.textContent = btn.dataset.val;
-        evaluateBullOffState();
-        sync.sendAction({ type: "BULL_OFF_THROW", player: "p1", val: boThrows.p1 });
-      });
-    });
-
-    document.querySelectorAll(".rem-bo-p2-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll(".rem-bo-p2-btn").forEach(b => b.classList.remove("selected"));
-        btn.classList.add("selected");
-        boThrows.p2 = parseInt(btn.dataset.val, 10);
-        if (elBoP2Val) elBoP2Val.textContent = btn.dataset.val;
-        evaluateBullOffState();
-        sync.sendAction({ type: "BULL_OFF_THROW", player: "p2", val: boThrows.p2 });
+    ["p1", "p2"].forEach(player => {
+      const valEl = player === "p1" ? elBoP1Val : elBoP2Val;
+      document.querySelectorAll(`.rem-bo-${player}-btn`).forEach(btn => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(`.rem-bo-${player}-btn`).forEach(b => b.classList.remove("selected"));
+          btn.classList.add("selected");
+          boThrows[player] = parseInt(btn.dataset.val, 10);
+          if (valEl) valEl.textContent = btn.dataset.val;
+          evaluateBullOffState();
+          sync.sendAction({ type: "BULL_OFF_THROW", player, val: boThrows[player] });
+        });
       });
     });
 

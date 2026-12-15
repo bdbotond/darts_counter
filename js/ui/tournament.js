@@ -4,7 +4,7 @@ window.App = window.App || {};
 App.registeredPlayers = [];
 
 App.renderPlayerTags = function() {
-  const esc = App.escapeHtml || (s => s);
+  const esc = App.escapeHtml;
   const container = document.getElementById("tourney-player-tags");
   container.innerHTML = "";
   const frag = document.createDocumentFragment();
@@ -15,7 +15,6 @@ App.renderPlayerTags = function() {
     tag.querySelector(".remove-tag").addEventListener("click", () => {
       App.registeredPlayers = App.registeredPlayers.filter(name => name !== p);
       App.renderPlayerTags();
-      App.updateRepechageRoundOptions();
     });
     frag.appendChild(tag);
   });
@@ -33,7 +32,9 @@ App.loadTournamentFromStorage = function() {
     const raw = localStorage.getItem("darts_tournament_data");
     if (raw) {
       const data = JSON.parse(raw);
-      App.activeTournament = Object.assign(new Tournament(), data);
+      if (data && typeof data === "object" && Array.isArray(data.players) && typeof data.status === "string") {
+        App.activeTournament = Object.assign(new Tournament(), data);
+      }
     }
   } catch (e) {}
 };
@@ -41,7 +42,7 @@ App.loadTournamentFromStorage = function() {
 App.renderTournamentDashboard = function() {
   const tourney = App.activeTournament;
   if (!tourney) return;
-  const esc = App.escapeHtml || (s => s);
+  const esc = App.escapeHtml;
   document.getElementById("tourney-dash-title").textContent = tourney.name;
   document.getElementById("tourney-dash-meta").innerHTML = `
     <span class="group-badge" style="color: var(--accent); background: rgba(35, 134, 54, 0.15);">
@@ -65,7 +66,7 @@ App.renderTournamentDashboard = function() {
     tourney.groups.forEach(group => {
       const card = document.createElement("div");
       card.className = "group-card";
-      const table = (group.standings && group.standings.length) ? group.standings : (tourney.getGroupStandings ? tourney.getGroupStandings(group.id) : []);
+      const table = group.standings || [];
       const completedCount = group.matches.filter(m => m.isFinished).length;
       const totalCount = group.matches.length;
 
@@ -78,7 +79,7 @@ App.renderTournamentDashboard = function() {
         <div>
           <div class="section-subtitle">
             <span>Standings Table</span>
-            <span style="font-size: 0.75rem; color: var(--text-muted);">Tiebreakers: Pts &gt; Diff &gt; LF &gt; H2H &gt; Avg &gt; Dbl%</span>
+            <span style="font-size: 0.75rem; color: var(--text-muted);">Tiebreakers: Pts &gt; W &gt; Diff &gt; LF &gt; H2H &gt; Avg &gt; Dbl%</span>
           </div>
           <div class="table-wrap">
             <table class="stats-table">
@@ -100,7 +101,7 @@ App.renderTournamentDashboard = function() {
 
       table.forEach((row, idx) => {
         const isQualifying = idx < advance;
-        const diffVal = (row.legDiff !== undefined) ? row.legDiff : (row.diff || 0);
+        const diffVal = row.legDiff || 0;
         const diffDisplay = diffVal > 0 ? `+${diffVal}` : `${diffVal}`;
         tableHtml += `
           <tr class="${isQualifying ? 'qualifying-row' : ''}">
@@ -137,6 +138,7 @@ App.renderTournamentDashboard = function() {
         const resText = isDone ? `${m.legsP1} - ${m.legsP2}` : "vs";
         const wClass1 = m.winner === m.player1 ? "winner" : "";
         const wClass2 = m.winner === m.player2 ? "winner" : "";
+        const isLocked = tourney.status !== "groups";
         tableHtml += `
           <div class="fixture-card ${isDone ? 'finished' : ''}">
             <div class="fixture-matchup">
@@ -144,7 +146,7 @@ App.renderTournamentDashboard = function() {
               <span class="fixture-score-badge ${isDone ? 'finished' : ''}">${resText}</span>
               <span class="fixture-player p2 ${wClass2}">${esc(m.player2)}</span>
             </div>
-            <button class="btn ${isDone ? 'btn-secondary' : 'btn-primary'} btn-sm" data-match-id="${esc(m.id)}" onclick="App.launchTournamentFixture(this.dataset.matchId)" style="min-width: 65px;">
+            <button class="btn ${isDone ? 'btn-secondary' : 'btn-primary'} btn-sm" ${isLocked ? 'disabled' : ''} data-match-id="${esc(m.id)}" onclick="App.launchTournamentFixture(this.dataset.matchId)" style="min-width: 65px;">
               ${isDone ? "Edit" : "Play"}
             </button>
           </div>
@@ -177,8 +179,7 @@ App.renderTournamentDashboard = function() {
           return;
         }
         const strategy = advStrategySelect ? advStrategySelect.value : (tourney.knockoutStrategy || "crossover");
-        if (tourney.advanceFromGroupsToKnockout) tourney.advanceFromGroupsToKnockout(strategy);
-        else tourney.generateKnockoutFromGroups(strategy);
+        tourney.generateKnockoutFromGroups(strategy);
         App.saveTournamentToStorage();
         App.renderTournamentDashboard();
       };
@@ -209,7 +210,7 @@ App.renderTournamentDashboard = function() {
 };
 
 App.createMatchCardElement = function(m) {
-  const esc = App.escapeHtml || (s => s);
+  const esc = App.escapeHtml;
   const card = document.createElement("div");
   card.className = "bracket-match";
   const p1 = m.player1 || "TBD";
@@ -228,7 +229,7 @@ App.createMatchCardElement = function(m) {
       <strong>${isDone ? m.legsP2 : '-'}</strong>
     </div>
     <div style="display:flex; justify-content:flex-end; margin-top:0.4rem;">
-      ${isBye ? '<span style="font-size: 0.75rem; color: var(--accent); padding: 0.2rem 0.5rem; font-weight: 600;">BYE ADVANCE</span>' :
+      ${isBye && isDone ? '<span style="font-size: 0.75rem; color: var(--accent); padding: 0.2rem 0.5rem; font-weight: 600;">BYE ADVANCE</span>' :
         `<button class="btn btn-secondary btn-sm" ${!canPlay ? 'disabled' : ''} data-match-id="${esc(m.id)}" onclick="App.launchTournamentFixture(this.dataset.matchId)">${isDone ? 'Modify / Replay' : 'Play'}</button>`
       }
     </div>
@@ -256,10 +257,12 @@ App.renderBracketTree = function() {
       roundTitle = repEnabled ? "Semi-Finals (Cross-Over)" : "Semi-Finals";
     } else if (rIdx === totalRounds - 3) {
       roundTitle = repEnabled ? "Main Half-Finals" : "Quarter-Finals";
-    } else if (rIdx === 0 && totalRounds === 3) {
+    } else if (repEnabled && rIdx === 0 && totalRounds === 3) {
       roundTitle = "Round 1 (Half-Finals)";
-    } else if (rIdx === 0 && totalRounds === 4) {
+    } else if (repEnabled && rIdx === 0 && totalRounds === 4) {
       roundTitle = "Quarter-Finals";
+    } else if (!repEnabled && rIdx === totalRounds - 4) {
+      roundTitle = "Round of 16";
     }
 
     col.innerHTML = `<h4>${roundTitle}</h4>`;
@@ -303,58 +306,6 @@ App.renderRepechageTree = function() {
   container.appendChild(frag);
 };
 
-App.updateRepechageRoundOptions = function() {
-  const fromSel = document.getElementById("tourney-rep-from-round");
-  const toSel = document.getElementById("tourney-rep-to-round");
-  const reEntrySel = document.getElementById("tourney-rep-reentry-round");
-  if (!fromSel || !toSel || !reEntrySel) return;
-
-  const count = App.registeredPlayers.length;
-  let size = 2;
-  while (size < Math.max(2, count)) size *= 2;
-  const numRounds = Math.max(2, Math.round(Math.log2(size)));
-
-  const getRoundLabel = (idx) => {
-    if (idx === numRounds - 1) return `Round ${idx + 1} (Final)`;
-    if (idx === numRounds - 2) return `Round ${idx + 1} (Semi-Finals)`;
-    if (idx === numRounds - 3) return `Round ${idx + 1} (Quarter-Finals)`;
-    return `Round ${idx + 1}`;
-  };
-
-  const currentFrom = parseInt(fromSel.value, 10) || 0;
-  const currentTo = parseInt(toSel.value, 10) || 0;
-  const currentReEntry = parseInt(reEntrySel.value, 10) || 1;
-
-  fromSel.innerHTML = "";
-  for (let i = 0; i < numRounds - 1; i++) {
-    const opt = document.createElement("option");
-    opt.value = i;
-    opt.textContent = getRoundLabel(i);
-    if (i === currentFrom) opt.selected = true;
-    fromSel.appendChild(opt);
-  }
-
-  const selectedFrom = parseInt(fromSel.value, 10) || 0;
-  toSel.innerHTML = "";
-  for (let i = selectedFrom; i < numRounds - 1; i++) {
-    const opt = document.createElement("option");
-    opt.value = i;
-    opt.textContent = getRoundLabel(i);
-    if (i === Math.max(selectedFrom, currentTo)) opt.selected = true;
-    toSel.appendChild(opt);
-  }
-
-  const selectedTo = parseInt(toSel.value, 10) || 0;
-  reEntrySel.innerHTML = "";
-  for (let i = selectedTo + 1; i < numRounds; i++) {
-    const opt = document.createElement("option");
-    opt.value = i;
-    opt.textContent = getRoundLabel(i);
-    if (i === Math.max(selectedTo + 1, currentReEntry)) opt.selected = true;
-    reEntrySel.appendChild(opt);
-  }
-};
-
 App.downloadCSV = function() {
   if (!App.activeTournament) return;
   const csv = App.activeTournament.exportCSV();
@@ -373,11 +324,11 @@ App.initTournamentUI = function() {
   document.getElementById("btn-tourney-add-player").addEventListener("click", () => {
     const input = document.getElementById("tourney-player-input");
     const name = input.value.trim();
-    if (name && !App.registeredPlayers.includes(name)) {
+    if (!name || ["bye", "draw", "tbd"].includes(name.toLowerCase())) return;
+    if (!App.registeredPlayers.includes(name)) {
       App.registeredPlayers.push(name);
       input.value = "";
       App.renderPlayerTags();
-      App.updateRepechageRoundOptions();
     }
   });
 
@@ -391,7 +342,6 @@ App.initTournamentUI = function() {
       [App.registeredPlayers[i], App.registeredPlayers[j]] = [App.registeredPlayers[j], App.registeredPlayers[i]];
     }
     App.renderPlayerTags();
-    App.updateRepechageRoundOptions();
   });
 
   document.querySelectorAll("input[name='tourney-format']").forEach(radio => {
@@ -400,27 +350,10 @@ App.initTournamentUI = function() {
       document.getElementById("tourney-groups-config").style.display = isGroups ? "grid" : "none";
       const koConfig = document.getElementById("tourney-knockout-config");
       if (koConfig) koConfig.style.display = isGroups ? "none" : "block";
-      if (!isGroups) App.updateRepechageRoundOptions();
     });
   });
 
   const repToggle = document.getElementById("tourney-repechage-toggle");
-  if (repToggle) {
-    repToggle.addEventListener("change", (e) => {
-      const repOptions = document.getElementById("tourney-repechage-options");
-      if (repOptions) repOptions.style.display = e.target.checked ? "block" : "none";
-      if (e.target.checked) App.updateRepechageRoundOptions();
-    });
-  }
-
-  const fromSel = document.getElementById("tourney-rep-from-round");
-  const toSel = document.getElementById("tourney-rep-to-round");
-  if (fromSel) {
-    fromSel.addEventListener("change", () => App.updateRepechageRoundOptions());
-  }
-  if (toSel) {
-    toSel.addEventListener("change", () => App.updateRepechageRoundOptions());
-  }
 
   const tourneyBullToggle = document.getElementById("tourney-bull-off-toggle");
   document.getElementById("btn-create-tourney-start").addEventListener("click", () => {
@@ -440,10 +373,7 @@ App.initTournamentUI = function() {
     const bronzeToggle = document.getElementById("tourney-bronze-toggle");
 
     const repechageConfig = {
-      enabled: repActive,
-      fromRound: parseInt(document.getElementById("tourney-rep-from-round")?.value, 10) || 0,
-      toRound: parseInt(document.getElementById("tourney-rep-to-round")?.value, 10) || 0,
-      reEntryRound: parseInt(document.getElementById("tourney-rep-reentry-round")?.value, 10) || 1
+      enabled: repActive
     };
 
     const enableBronzeMatch = bronzeToggle ? bronzeToggle.checked : true;
@@ -517,7 +447,7 @@ App.renameTournamentPlayer = function(oldName, newName) {
   }
   const regIdx = App.registeredPlayers.indexOf(oldName);
   if (regIdx !== -1) App.registeredPlayers[regIdx] = newName;
-  if (App.renderPlayerTags) App.renderPlayerTags();
+  App.renderPlayerTags();
 
   if (App.currentTournamentMatch) {
     if (App.currentTournamentMatch.player1 === oldName) App.currentTournamentMatch.player1 = newName;
@@ -536,7 +466,7 @@ App.openEditPlayersModal = function() {
   if (!App.activeTournament || !App.activeTournament.players) return;
   const container = document.getElementById("edit-players-list");
   if (!container) return;
-  const esc = App.escapeHtml || (s => s);
+  const esc = App.escapeHtml;
   container.innerHTML = "";
 
   App.activeTournament.players.forEach((p, idx) => {

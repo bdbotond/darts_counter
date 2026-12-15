@@ -94,22 +94,22 @@ App.renderScorer = function() {
   App.renderVisitHistory(document.getElementById("scorer-p1-hist"), state.p1Visits);
   App.renderVisitHistory(document.getElementById("scorer-p2-hist"), state.p2Visits);
 
+  if (App.renderInspectorScore) App.renderInspectorScore(state);
   if (App.sync) App.sync.broadcast(state);
   if (state.isFinished) App.handleMatchFinish(state);
 };
 
 App.handleMatchFinish = function(state) {
-  const esc = App.escapeHtml || (s => s);
   const modal = document.getElementById("modal-match-finish");
   document.getElementById("modal-winner-name").textContent = `Winner: ${state.winner}`;
   document.getElementById("modal-match-score-summary").textContent = `${state.player1} ${state.legsP1} - ${state.legsP2} ${state.player2}`;
   document.getElementById("modal-match-stats-details").innerHTML = `
     <div style="display:flex; justify-content:space-between; margin-bottom:0.5rem;">
-      <strong>${esc(state.player1)}</strong>
+      <strong>${App.escapeHtml(state.player1)}</strong>
       <span>3-Dart Avg: <strong>${state.p1Stats.threeDartAvg}</strong> | Dbl: <strong>${state.p1Stats.checkoutPct}%</strong> (${state.p1Stats.doubleHits}/${state.p1Stats.doubleAttempts})</span>
     </div>
     <div style="display:flex; justify-content:space-between;">
-      <strong>${esc(state.player2)}</strong>
+      <strong>${App.escapeHtml(state.player2)}</strong>
       <span>3-Dart Avg: <strong>${state.p2Stats.threeDartAvg}</strong> | Dbl: <strong>${state.p2Stats.checkoutPct}%</strong> (${state.p2Stats.doubleHits}/${state.p2Stats.doubleAttempts})</span>
     </div>
   `;
@@ -132,7 +132,7 @@ App.discardStagedDart = function(dartIndex) {
   const base = (App.sync && App.sync.serverBase) || "";
   const vk = (App.activeMatch && App.activeMatch.getActiveVisitKey)
     ? App.activeMatch.getActiveVisitKey()
-    : (App.lastCameraVisitKey || "");
+    : (App.currentVisitKey || App.lastCameraVisitKey || "");
   fetch(`${base}/api/camera/reset`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -140,13 +140,13 @@ App.discardStagedDart = function(dartIndex) {
   }).catch(() => {});
 };
 
-App.renderCameraThumbStrip = function(prefix, thumbs, allowDelete) {
+App.renderCameraThumbStrip = function(prefix, thumbs, allowDelete, alwaysShow = false) {
   const strip = document.getElementById(`${prefix}-camera-strip`);
   if (!strip) return;
   const list = Array.isArray(thumbs) ? thumbs : [null, null, null];
   const base = (App.sync && App.sync.serverBase) || "";
   const hasAny = list.some(Boolean);
-  strip.style.display = hasAny ? "block" : "none";
+  strip.style.display = (alwaysShow || hasAny) ? "block" : "none";
   for (let i = 1; i <= 3; i++) {
     const slot = document.getElementById(`${prefix}-cam-slot-${i}`);
     const img = document.getElementById(`${prefix}-cam-img-${i}`);
@@ -189,51 +189,55 @@ App.updateCameraBadge = function(data) {
   const thumbs = (data && Array.isArray(data.thumbs)) ? data.thumbs : [null, null, null];
   App.lastCameraCapturedDarts = count;
   const text = `📷 Cam: ${count}/3`;
-  if (badge) {
-    badge.textContent = text;
-    if (count > 0) {
-      badge.style.color = "var(--accent-gold)";
-      badge.style.borderColor = "var(--accent-gold)";
-    } else {
-      badge.style.color = "";
-      badge.style.borderColor = "";
-    }
-  }
-  if (remBadge) {
-    remBadge.textContent = text;
-    if (count > 0) {
-      remBadge.style.color = "var(--accent-gold)";
-      remBadge.style.borderColor = "var(--accent-gold)";
-    } else {
-      remBadge.style.color = "";
-      remBadge.style.borderColor = "";
-    }
-  }
+  [badge, remBadge].filter(Boolean).forEach(el => {
+    el.textContent = text;
+    el.style.color = count > 0 ? "var(--accent-gold)" : "";
+    el.style.borderColor = count > 0 ? "var(--accent-gold)" : "";
+  });
   App.renderCameraThumbStrip("scorer", thumbs, true);
   App.renderCameraThumbStrip("rem", thumbs, true);
   App.renderCameraThumbStrip("sp", thumbs, false);
+  App.renderCameraThumbStrip("insp", thumbs, true, true);
+  const inspCount = document.getElementById("insp-staged-count");
+  if (inspCount) inspCount.textContent = `${count}/3`;
+  if (data && (data.committed || data.undone) && App.refreshInspectorHistory) {
+    App.refreshInspectorHistory();
+  }
 };
 
 App.initScorerUI = function() {
-  document.getElementById("btn-finish-modal-ok").addEventListener("click", () => {
-    document.getElementById("modal-match-finish").style.display = "none";
-    if (App.currentTournamentMatch && App.activeTournament) {
-      App.activeTournament.recordMatchResult(App.currentTournamentMatch.id, {
-        winner: App.activeMatch.winner,
-        legsP1: App.activeMatch.legsP1,
-        legsP2: App.activeMatch.legsP2,
-        p1Stats: App.activeMatch.getPlayerStats(0),
-        p2Stats: App.activeMatch.getPlayerStats(1)
-      });
-      App.saveTournamentToStorage();
-      App.currentTournamentMatch = null;
-      const badge = document.getElementById("tournament-context-badge");
-      if (badge) badge.style.display = "none";
+  function exitMatch(recordIfUnrecorded) {
+    if (recordIfUnrecorded && App.activeMatch && App.currentTournamentMatch && App.activeTournament) {
+      if (!App.activeTournament.matchStatsRegistry[App.currentTournamentMatch.id]) {
+        App.activeTournament.recordMatchResult(App.currentTournamentMatch.id, {
+          winner: App.activeMatch.winner,
+          legsP1: App.activeMatch.legsP1,
+          legsP2: App.activeMatch.legsP2,
+          p1Stats: App.activeMatch.getPlayerStats(0),
+          p2Stats: App.activeMatch.getPlayerStats(1)
+        });
+        App.saveTournamentToStorage();
+      }
+    }
+    if (App.sync) App.sync.broadcast({ active: false });
+    const wasTournament = Boolean(App.currentTournamentMatch && App.activeTournament);
+    App.currentTournamentMatch = null;
+    const badge = document.getElementById("tournament-context-badge");
+    if (badge) badge.style.display = "none";
+    App.activeMatch = null;
+    if (App.renderInspectorScore) App.renderInspectorScore(null);
+    if (wasTournament) {
       App.renderTournamentDashboard();
       App.showView("tourneyDash");
     } else {
       App.showView("home");
     }
+  }
+  App.exitMatch = exitMatch;
+
+  document.getElementById("btn-finish-modal-ok").addEventListener("click", () => {
+    document.getElementById("modal-match-finish").style.display = "none";
+    exitMatch(true);
   });
 
   document.getElementById("btn-open-second-screen").addEventListener("click", () => {
@@ -250,39 +254,11 @@ App.initScorerUI = function() {
 
   document.getElementById("btn-exit-match").addEventListener("click", () => {
     if (App.activeMatch && App.activeMatch.isFinished) {
-      if (App.currentTournamentMatch && App.activeTournament) {
-        if (!App.activeTournament.matchStatsRegistry[App.currentTournamentMatch.id]) {
-          App.activeTournament.recordMatchResult(App.currentTournamentMatch.id, {
-            winner: App.activeMatch.winner,
-            legsP1: App.activeMatch.legsP1,
-            legsP2: App.activeMatch.legsP2,
-            p1Stats: App.activeMatch.getPlayerStats(0),
-            p2Stats: App.activeMatch.getPlayerStats(1)
-          });
-          App.saveTournamentToStorage();
-        }
-        App.currentTournamentMatch = null;
-        const badge = document.getElementById("tournament-context-badge");
-        if (badge) badge.style.display = "none";
-        App.renderTournamentDashboard();
-        App.showView("tourneyDash");
-      } else {
-        App.showView("home");
-      }
-      if (App.sync) App.sync.broadcast({ active: false });
+      exitMatch(true);
       return;
     }
     if (confirm("Exit current match?")) {
-      if (App.currentTournamentMatch && App.activeTournament) {
-        App.currentTournamentMatch = null;
-        const badge = document.getElementById("tournament-context-badge");
-        if (badge) badge.style.display = "none";
-        App.renderTournamentDashboard();
-        App.showView("tourneyDash");
-      } else {
-        App.showView("home");
-      }
-      if (App.sync) App.sync.broadcast({ active: false });
+      exitMatch(false);
     }
   });
 
@@ -322,6 +298,10 @@ async function flushPendingCommits() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(item)
       });
+      if (res.status >= 400 && res.status < 500) {
+        savePendingCommits(getPendingCommits().filter(q => q.visitKey !== item.visitKey));
+        continue;
+      }
       if (!res.ok) {
         throw new Error(`Server status ${res.status}`);
       }
@@ -418,6 +398,7 @@ App.undoVisitFromDataset = function(visitKey) {
     App.sync.onAction((action) => {
       if (!action || !App.activeMatch) return;
       if (action.type === "VISIT") {
+        if (App.activeMatch.getStatePayload().isBullOffDue) return;
         if (action.dartBreakdown && action.dartBreakdown.length > 0) {
           App.activeMatch.recordVisit({
             score: action.score,
@@ -431,19 +412,12 @@ App.undoVisitFromDataset = function(visitKey) {
           if (App.resetKeypad) App.resetKeypad();
           App.renderScorer();
         } else {
-          const pIdx = App.activeMatch.currentTurn;
-          const curScore = App.activeMatch.currentLeg.scores[pIdx];
-          let isBust = Boolean(action.bust);
           const enteredVal = typeof action.enteredScore === "number" ? action.enteredScore : (action.score || 0);
-          const remaining = curScore - enteredVal;
-          if (!isBust && (remaining < 0 || (App.activeMatch.doubleOut && remaining === 1) || (App.activeMatch.doubleOut && remaining === 0 && !isFinishPossible(curScore, true)))) {
-            isBust = true;
-          }
           App.activeMatch.recordVisit({
             score: enteredVal,
             dartsCount: action.dartsCount || 3,
             doubleAttempts: action.doubleAttempts || 0,
-            bust: isBust
+            bust: Boolean(action.bust)
           });
           const lastVisit = App.activeMatch.history.length > 0 ? App.activeMatch.history[App.activeMatch.history.length - 1].visit : null;
           if (lastVisit && App.commitVisitToDataset) App.commitVisitToDataset(lastVisit, App.activeMatch);

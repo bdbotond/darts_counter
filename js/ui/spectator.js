@@ -81,6 +81,7 @@ App.initSpectator = function() {
   App.triggerBustAnimation = triggerBustAnimation;
 
   let lastSeenVisitKey = null;
+  let initialized = false;
 
   sync.onState((state) => {
     if (!state || !state.id || state.active === false) {
@@ -89,6 +90,7 @@ App.initSpectator = function() {
       waiting.style.display = "flex";
       board.style.display = "none";
       lastSeenVisitKey = null;
+      initialized = false;
       return;
     }
     App.currentVisitKey = state.activeVisitKey || `${state.id}_L${state.currentLegIndex || 1}_V${state.currentVisitNumber || 1}`;
@@ -96,7 +98,8 @@ App.initSpectator = function() {
     board.style.display = "grid";
 
     const currentVisitKey = state.lastVisit ? (state.lastVisit.id || `${state.id}_${state.historyLength || 0}`) : null;
-    if (lastSeenVisitKey === null) {
+    if (!initialized) {
+      initialized = true;
       lastSeenVisitKey = currentVisitKey;
     } else if (currentVisitKey && currentVisitKey !== lastSeenVisitKey) {
       lastSeenVisitKey = currentVisitKey;
@@ -118,17 +121,8 @@ App.initSpectator = function() {
     document.getElementById("sp-p1-avg").textContent = state.p1Stats ? state.p1Stats.threeDartAvg : "0.00";
     document.getElementById("sp-p2-avg").textContent = state.p2Stats ? state.p2Stats.threeDartAvg : "0.00";
 
-    if ("p1LastVisit" in state || "p2LastVisit" in state) {
-      document.getElementById("sp-p1-last").textContent = state.p1LastVisit ? (state.p1LastVisit.bust ? "BUST" : state.p1LastVisit.score) : "-";
-      document.getElementById("sp-p2-last").textContent = state.p2LastVisit ? (state.p2LastVisit.bust ? "BUST" : state.p2LastVisit.score) : "-";
-    } else if (state.lastVisit) {
-      const val = state.lastVisit.bust ? "BUST" : state.lastVisit.score;
-      if (state.lastVisit.playerIndex === 0) document.getElementById("sp-p1-last").textContent = val;
-      else document.getElementById("sp-p2-last").textContent = val;
-    } else {
-      document.getElementById("sp-p1-last").textContent = "-";
-      document.getElementById("sp-p2-last").textContent = "-";
-    }
+    document.getElementById("sp-p1-last").textContent = state.p1LastVisit ? (state.p1LastVisit.bust ? "BUST" : state.p1LastVisit.score) : "-";
+    document.getElementById("sp-p2-last").textContent = state.p2LastVisit ? (state.p2LastVisit.bust ? "BUST" : state.p2LastVisit.score) : "-";
 
     if (state.isBullOffDue) {
       document.getElementById("sp-p1-checkout").textContent = "🎯 BULL-OFF DECIDING LEG";
@@ -177,11 +171,6 @@ App.initSpectator = function() {
         loadSpectatorQr(base, window.SyncHub._serverInfo);
       }
     }).catch(() => {});
-  } else {
-    fetch("/api/info")
-      .then(r => r.json())
-      .then(data => loadSpectatorQr("", data))
-      .catch(() => {});
   }
 
   document.getElementById("btn-toggle-fullscreen").addEventListener("click", () => {

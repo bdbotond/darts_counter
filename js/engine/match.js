@@ -5,7 +5,6 @@ class DartsMatch {
         this.player2 = config.player2 || "Player 2";
         this.startingScore = config.startingScore || 501;
         this.legsToWin = config.legsToWin || 3;
-        this.maxLegs = config.maxLegs || 0;
         this.doubleOut = config.doubleOut !== false;
         this.trackDoubles = config.trackDoubles !== false;
         this.bullOffAfterRounds = parseInt(config.bullOffAfterRounds, 10) || 0;
@@ -79,6 +78,7 @@ class DartsMatch {
         let visitScore = score;
 
         if (dartBreakdown && dartBreakdown.length > 0) {
+          isBust = false;
           // Dart-by-dart exact verification (keypad mode)
           let running = currentScore;
           let thrown = 0;
@@ -90,7 +90,7 @@ class DartsMatch {
             const d = dartBreakdown[i];
             thrown++;
             const onDirectDouble = this.doubleOut && (running === 50 || (running >= 2 && running <= 40 && running % 2 === 0));
-            if (this.doubleOut && (onDirectDouble || (d.isDouble && running <= 50))) {
+            if (onDirectDouble) {
               keypadDoubleAttempts++;
             }
 
@@ -142,7 +142,7 @@ class DartsMatch {
           }
         } else {
           // Numeric visit input
-          const validScore = typeof isValidThreeDartScore === "function" ? isValidThreeDartScore(score) : (score >= 0 && score <= 180);
+          const validScore = isValidThreeDartScore(score);
           if (isBust || !validScore) {
             isBust = true;
             finalScoreLeft = currentScore;
@@ -155,8 +155,7 @@ class DartsMatch {
                 isBust = true;
               } else if (remaining === 0) {
                 // Valid checkout must be in CHECKOUT_TABLE (<=170 and not a bogey number)
-                const canFinish = (typeof isFinishPossible === "function") ? isFinishPossible(currentScore, true) :
-                  Boolean((typeof CHECKOUT_TABLE !== "undefined" ? CHECKOUT_TABLE : (typeof window !== "undefined" ? window.CHECKOUT_TABLE : null))?.[currentScore]);
+                const canFinish = isFinishPossible(currentScore, true);
                 if (canFinish) {
                   isWon = true;
                   actualDoubleHit = 1;
@@ -173,10 +172,10 @@ class DartsMatch {
               if (remaining < 0) {
                 isBust = true;
               } else if (remaining === 0) {
-                if (typeof isFinishPossible === "function" ? isFinishPossible(currentScore, false) : currentScore <= 180) {
+                if (isFinishPossible(currentScore, false)) {
                   isWon = true;
                   const minDarts = (currentScore === 50 || currentScore === 25 || currentScore <= 20 || (currentScore <= 40 && currentScore % 2 === 0) || (currentScore <= 60 && currentScore % 3 === 0)) ? 1 :
-                    (currentScore <= 120 ? 2 : 3);
+                    ((currentScore <= 120 && ![103, 106, 109, 112, 113, 115, 116, 118, 119].includes(currentScore)) ? 2 : 3);
                   if (finalDartsCount < minDarts) finalDartsCount = minDarts;
                 } else {
                   isBust = true;
@@ -240,11 +239,7 @@ class DartsMatch {
 
           this.legs.push(this.cloneCurrentLeg());
 
-          const wonByLegs = (this.legsP1 >= this.legsToWin || this.legsP2 >= this.legsToWin);
-          const totalLegsPlayed = this.legsP1 + this.legsP2;
-          const reachedMaxLegs = this.maxLegs > 0 && totalLegsPlayed >= this.maxLegs;
-
-          if (wonByLegs || reachedMaxLegs) {
+          if (this.legsP1 >= this.legsToWin || this.legsP2 >= this.legsToWin) {
             this.isFinished = true;
             if (this.legsP1 > this.legsP2) this.winner = this.player1;
             else if (this.legsP2 > this.legsP1) this.winner = this.player2;
@@ -303,8 +298,6 @@ class DartsMatch {
         this.legs.push(this.cloneCurrentLeg());
 
         const wonByLegs = (this.legsP1 >= this.legsToWin || this.legsP2 >= this.legsToWin);
-        const totalLegsPlayed = this.legsP1 + this.legsP2;
-        const reachedMaxLegs = this.maxLegs > 0 && totalLegsPlayed >= this.maxLegs;
 
         const historyEntry = {
           type: "bull_off",
@@ -316,7 +309,7 @@ class DartsMatch {
           prevLegs
         };
 
-        if (wonByLegs || reachedMaxLegs) {
+        if (wonByLegs) {
           this.isFinished = true;
           if (this.legsP1 > this.legsP2) this.winner = this.player1;
           else if (this.legsP2 > this.legsP1) this.winner = this.player2;
@@ -464,7 +457,6 @@ class DartsMatch {
           legsP1: this.legsP1,
           legsP2: this.legsP2,
           legsToWin: this.legsToWin,
-          maxLegs: this.maxLegs,
           doubleOut: this.doubleOut,
           trackDoubles: this.trackDoubles,
           currentTurn: this.currentTurn,

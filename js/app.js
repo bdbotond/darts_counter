@@ -37,6 +37,9 @@ window.App = {
     }
     else if (viewName === "matchSetup" || viewName === "scorer") App.navBtns.quickMatch.classList.add("active");
     else if (viewName === "tourneySetup" || viewName === "tourneyDash") App.navBtns.tournament.classList.add("active");
+    else if (viewName === "inspector" && App.navBtns.inspector) App.navBtns.inspector.classList.add("active");
+
+    if (App.setInspectorActive) App.setInspectorActive(viewName === "inspector");
 
     if (viewName === "tourneyDash" && App.activeTournament && App.renderTournamentDashboard) {
       App.renderTournamentDashboard();
@@ -158,6 +161,7 @@ window.App = {
     if (window.SyncHub && typeof window.SyncHub.discoverServer === "function") {
       window.SyncHub.discoverServer(true).then(base => {
         if (base !== null && window.SyncHub._serverInfo) {
+          if (App.sync && typeof App.sync.reconnect === "function") App.sync.reconnect();
           cachedBase = base;
           cachedData = window.SyncHub._serverInfo;
           renderActiveTab();
@@ -169,18 +173,6 @@ window.App = {
         if (onlineContent) onlineContent.style.display = "none";
         if (offlineNotice) offlineNotice.style.display = "block";
       });
-    } else {
-      fetch("/api/info")
-        .then(r => r.json())
-        .then(data => {
-          cachedBase = "";
-          cachedData = data;
-          renderActiveTab();
-        })
-        .catch(() => {
-          if (onlineContent) onlineContent.style.display = "none";
-          if (offlineNotice) offlineNotice.style.display = "block";
-        });
     }
   },
 
@@ -198,13 +190,15 @@ window.App = {
       matchSetup: document.getElementById("view-match-setup"),
       scorer: document.getElementById("view-scorer"),
       tourneySetup: document.getElementById("view-tournament-setup"),
-      tourneyDash: document.getElementById("view-tournament-dashboard")
+      tourneyDash: document.getElementById("view-tournament-dashboard"),
+      inspector: document.getElementById("view-inspector")
     };
 
     App.navBtns = {
       home: document.getElementById("nav-home"),
       quickMatch: document.getElementById("nav-quick-match"),
       tournament: document.getElementById("nav-tournament"),
+      inspector: document.getElementById("nav-inspector"),
       midStats: document.getElementById("nav-tourney-stats")
     };
 
@@ -217,6 +211,9 @@ window.App = {
       if (App.activeTournament) App.showView("tourneyDash");
       else App.showView("tourneySetup");
     });
+    if (App.navBtns.inspector) {
+      App.navBtns.inspector.addEventListener("click", () => App.showView("inspector"));
+    }
     App.navBtns.midStats.addEventListener("click", App.openMidTournamentStats);
 
     const navConnectPhone = document.getElementById("nav-connect-phone");
@@ -224,6 +221,9 @@ window.App = {
 
     const btnHomeConnect = document.getElementById("btn-home-connect-phone");
     if (btnHomeConnect) btnHomeConnect.addEventListener("click", App.openConnectPhoneModal);
+
+    const btnHomeInspector = document.getElementById("btn-home-open-inspector");
+    if (btnHomeInspector) btnHomeInspector.addEventListener("click", () => App.showView("inspector"));
 
     const btnCloseConnect = document.getElementById("btn-close-connect-phone");
     if (btnCloseConnect) {
@@ -261,19 +261,6 @@ window.App = {
       });
     }
 
-    const setupP1Input = document.getElementById("setup-p1-name");
-    const setupP2Input = document.getElementById("setup-p2-name");
-    const setupStarterOpt0 = document.getElementById("setup-starter-opt-0");
-    const setupStarterOpt1 = document.getElementById("setup-starter-opt-1");
-    const updateStarterOptions = () => {
-      if (setupStarterOpt0) setupStarterOpt0.textContent = setupP1Input.value.trim() || "Player 1";
-      if (setupStarterOpt1) setupStarterOpt1.textContent = setupP2Input.value.trim() || "Player 2";
-    };
-    if (setupP1Input && setupP2Input) {
-      setupP1Input.addEventListener("input", updateStarterOptions);
-      setupP2Input.addEventListener("input", updateStarterOptions);
-    }
-
     document.getElementById("btn-launch-match").addEventListener("click", () => {
       const p1 = document.getElementById("setup-p1-name").value.trim() || "Player 1";
       const p2 = document.getElementById("setup-p2-name").value.trim() || "Player 2";
@@ -285,24 +272,23 @@ window.App = {
       const trackDoubles = document.getElementById("setup-track-doubles").checked;
       const bullOff = setupBullToggle && setupBullToggle.checked;
       const bullOffAfterRounds = bullOff ? (parseInt(document.getElementById("setup-bull-off-rounds").value, 10) || 15) : 0;
-      const startingPlayer = parseInt(document.getElementById("setup-starter").value, 10) || 0;
 
       App.currentTournamentMatch = null;
       document.getElementById("tournament-context-badge").style.display = "none";
-      App.promptMatchStarter({ player1: p1, player2: p2, startingScore, legsToWin, doubleOut, trackDoubles, bullOffAfterRounds, startingPlayer });
+      App.promptMatchStarter({ player1: p1, player2: p2, startingScore, legsToWin, doubleOut, trackDoubles, bullOffAfterRounds });
     });
   },
 
   init: function() {
-    const isSpectator = window.location.search.includes("screen=display") || window.location.hash === "#display";
-    const isRemote = window.location.search.includes("screen=remote") || window.location.hash === "#remote";
-    const isCamera = window.location.search.includes("screen=camera") || window.location.hash === "#camera";
-    if (isSpectator) {
+    const screen = new URLSearchParams(location.search).get("screen") || location.hash.slice(1);
+    if (screen === "display") {
       App.initSpectator();
-    } else if (isRemote) {
+    } else if (screen === "remote") {
       App.initRemote();
-    } else if (isCamera) {
+    } else if (screen === "camera") {
       App.initCamera();
+    } else if (screen === "inspector") {
+      App.initInspector(true);
     } else {
       App.sync = new SyncHub(true);
       App.initAppListeners();
@@ -310,6 +296,7 @@ window.App = {
       App.initKeypad();
       App.initTournamentUI();
       App.initModals();
+      if (App.initInspector) App.initInspector(false);
       App.renderPlayerTags();
       App.loadTournamentFromStorage();
       App.showView("home");

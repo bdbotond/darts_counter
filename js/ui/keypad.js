@@ -1,9 +1,188 @@
 // Keypad and score input controller
 window.App = window.App || {};
 
-App.keypadDarts = [];
-App.currentMultiplier = 1;
-let selectedDoubleAttempts = 0;
+App.resetKeypad = function() {};
+
+App.createKeypadController = function(opts) {
+  const prefix = opts.prefix || "";
+  const targetsId = opts.targetsId || `${prefix}keypad-targets`;
+  const totalId = opts.totalId || `${prefix}keypad-visit-total`;
+  const clearBtnId = opts.clearBtnId || `${prefix}btn-clear-keypad-darts`;
+  const submitBtnId = opts.submitBtnId || `${prefix}btn-submit-keypad-visit`;
+  const targetClass = opts.targetClass || `${prefix}target-btn`;
+  const bull25Class = opts.bull25Class || `${prefix}target-btn bull`;
+  const bull50Class = opts.bull50Class || `${prefix}target-btn d-bull`;
+
+  let darts = [];
+  let multiplier = 1;
+
+  function setMultiplier(mult) {
+    multiplier = mult;
+    const s = document.getElementById(`${prefix}mult-single`);
+    const d = document.getElementById(`${prefix}mult-double`);
+    const t = document.getElementById(`${prefix}mult-triple`);
+    [s, d, t].forEach(b => b && b.classList.remove("active"));
+    if (mult === 1 && s) s.classList.add("active");
+    else if (mult === 2 && d) d.classList.add("active");
+    else if (mult === 3 && t) t.classList.add("active");
+  }
+
+  function getPreviewState() {
+    const state = opts.getScoreState ? opts.getScoreState() : null;
+    if (!state) return { ended: false, bust: false, won: false };
+    let running = state.activeScore;
+    for (let i = 0; i < darts.length; i++) {
+      const d = darts[i];
+      const next = running - d.score;
+      if (state.doubleOut) {
+        if (next < 0 || next === 1 || (next === 0 && !d.isDouble)) return { ended: true, bust: true, won: false };
+        if (next === 0 && d.isDouble) return { ended: true, bust: false, won: true };
+      } else {
+        if (next < 0) return { ended: true, bust: true, won: false };
+        if (next === 0) return { ended: true, bust: false, won: true };
+      }
+      running = next;
+    }
+    return { ended: false, bust: false, won: false };
+  }
+
+  function updateSlots() {
+    const preview = getPreviewState();
+    for (let i = 1; i <= 3; i++) {
+      const slot = document.getElementById(`${prefix}slot-${i}`);
+      const val = document.getElementById(`${prefix}slot-val-${i}`);
+      const dart = darts[i - 1];
+      if (dart) {
+        if (val) val.textContent = dart.label;
+        if (slot) slot.classList.remove("active");
+      } else {
+        if (val) val.textContent = "-";
+        if (slot) {
+          if (!preview.ended && i === darts.length + 1) slot.classList.add("active");
+          else slot.classList.remove("active");
+        }
+      }
+    }
+    const total = darts.reduce((acc, d) => acc + d.score, 0);
+    const totalEl = document.getElementById(totalId);
+    if (totalEl) {
+      if (preview.bust) totalEl.textContent = "BUST (0)";
+      else if (preview.won) totalEl.textContent = `${total} (CHECKOUT!)`;
+      else totalEl.textContent = total;
+    }
+  }
+
+  function reset() {
+    darts = [];
+    setMultiplier(1);
+    updateSlots();
+  }
+
+  function handleDartInput(target) {
+    if (darts.length >= 3) return;
+    if (getPreviewState().ended) return;
+
+    let mult = multiplier;
+    let score = 0, isDouble = false, label = "";
+
+    if (target === 0) { score = 0; label = "Miss"; }
+    else if (target === 50) { score = 50; mult = 2; isDouble = true; label = "Bull"; }
+    else if (target === 25) { score = 25; mult = 1; label = "25"; }
+    else {
+      if (mult === 3) label = `T${target}`;
+      else if (mult === 2) { label = `D${target}`; isDouble = true; }
+      else label = `${target}`;
+      score = target * mult;
+    }
+
+    darts.push({ target, multiplier: mult, score, isDouble, label });
+    setMultiplier(1);
+    updateSlots();
+
+    const preview = getPreviewState();
+    if (preview.ended && opts.onCameraEarlyEnd) {
+      opts.onCameraEarlyEnd({
+        visitEndedEarly: true,
+        bust: preview.bust,
+        legWon: preview.won,
+        dartsCount: darts.length
+      });
+    }
+  }
+
+  function init() {
+    for (let i = 1; i <= 3; i++) {
+      const slotEl = document.getElementById(`${prefix}slot-${i}`);
+      if (slotEl) {
+        if (opts.slotTitle) {
+          slotEl.style.cursor = "pointer";
+          slotEl.title = opts.slotTitle;
+        }
+        slotEl.addEventListener("click", () => {
+          if (darts.length >= i) {
+            darts.splice(i - 1);
+            updateSlots();
+          }
+        });
+      }
+    }
+
+    const targets = document.getElementById(targetsId);
+    if (targets) {
+      targets.innerHTML = "";
+      const frag = document.createDocumentFragment();
+      for (let i = 1; i <= 20; i++) {
+        const btn = document.createElement("button");
+        btn.className = targetClass;
+        btn.textContent = i;
+        btn.addEventListener("click", () => handleDartInput(i));
+        frag.appendChild(btn);
+      }
+      const miss = document.createElement("button");
+      miss.className = targetClass;
+      miss.textContent = "Miss (0)";
+      miss.addEventListener("click", () => handleDartInput(0));
+      frag.appendChild(miss);
+
+      const bull = document.createElement("button");
+      bull.className = bull25Class;
+      bull.textContent = "25";
+      bull.addEventListener("click", () => handleDartInput(25));
+      frag.appendChild(bull);
+
+      const dbull = document.createElement("button");
+      dbull.className = bull50Class;
+      dbull.textContent = "Bull (50)";
+      dbull.addEventListener("click", () => handleDartInput(50));
+      frag.appendChild(dbull);
+      targets.appendChild(frag);
+    }
+
+    const multS = document.getElementById(`${prefix}mult-single`);
+    const multD = document.getElementById(`${prefix}mult-double`);
+    const multT = document.getElementById(`${prefix}mult-triple`);
+    if (multS) multS.addEventListener("click", () => setMultiplier(1));
+    if (multD) multD.addEventListener("click", () => setMultiplier(2));
+    if (multT) multT.addEventListener("click", () => setMultiplier(3));
+
+    const clearBtn = document.getElementById(clearBtnId);
+    if (clearBtn) clearBtn.addEventListener("click", reset);
+
+    const submitBtn = document.getElementById(submitBtnId);
+    if (submitBtn) {
+      submitBtn.addEventListener("click", () => {
+        if (darts.length === 0) return;
+        const total = darts.reduce((acc, d) => acc + d.score, 0);
+        const doubleAttempts = darts.filter(d => d.isDouble).length;
+        if (opts.onSubmit({ total, dartsCount: darts.length, doubleAttempts, dartBreakdown: [...darts] }) !== false) {
+          reset();
+        }
+      });
+    }
+  }
+
+  return { reset, updateSlots, setMultiplier, handleDartInput, getPreviewState, init };
+};
 
 App.submitNumericScore = function(val, isBust = false) {
   const match = App.activeMatch;
@@ -27,7 +206,7 @@ App.submitNumericScore = function(val, isBust = false) {
   const canFinish = isFinishPossible(currentScore, match.doubleOut);
   const remaining = currentScore - score;
 
-  if (!isBust && typeof isValidThreeDartScore === "function" && !isValidThreeDartScore(score)) {
+  if (!isBust && !isValidThreeDartScore(score)) {
     alert(`Invalid score: ${score} cannot be scored with 3 darts.`);
     return;
   }
@@ -57,11 +236,6 @@ App.submitNumericScore = function(val, isBust = false) {
 
     const numInput = document.getElementById("input-numeric-score");
     numInput.value = "";
-    selectedDoubleAttempts = 0;
-    document.querySelectorAll(".double-count-btn").forEach((b, idx) => {
-      if (idx === 0) b.classList.add("selected");
-      else b.classList.remove("selected");
-    });
     if (dartsSelEl) dartsSelEl.value = "3";
     App.renderScorer();
 
@@ -89,103 +263,48 @@ App.submitNumericScore = function(val, isBust = false) {
       }
     });
   } else {
-    executeVisit(selectedDoubleAttempts, defaultDartsCount);
+    executeVisit(0, defaultDartsCount);
   }
-};
-
-App.setMultiplier = function(mult) {
-  App.currentMultiplier = mult;
-  const multSingle = document.getElementById("mult-single");
-  const multDouble = document.getElementById("mult-double");
-  const multTriple = document.getElementById("mult-triple");
-  [multSingle, multDouble, multTriple].forEach(b => b.classList.remove("active"));
-  if (mult === 1) multSingle.classList.add("active");
-  else if (mult === 2) multDouble.classList.add("active");
-  else if (mult === 3) multTriple.classList.add("active");
-};
-
-App.getKeypadPreviewState = function() {
-  const match = App.activeMatch;
-  if (!match || !match.currentLeg) return { ended: false, bust: false, won: false };
-  let running = match.currentLeg.scores[match.currentTurn];
-  for (let i = 0; i < App.keypadDarts.length; i++) {
-    const d = App.keypadDarts[i];
-    const next = running - d.score;
-    if (match.doubleOut) {
-      if (next < 0 || next === 1 || (next === 0 && !d.isDouble)) return { ended: true, bust: true, won: false };
-      if (next === 0 && d.isDouble) return { ended: true, bust: false, won: true };
-    } else {
-      if (next < 0) return { ended: true, bust: true, won: false };
-      if (next === 0) return { ended: true, bust: false, won: true };
-    }
-    running = next;
-  }
-  return { ended: false, bust: false, won: false };
-};
-
-App.handleDartInput = function(target) {
-  if (App.keypadDarts.length >= 3) return;
-  if (App.getKeypadPreviewState().ended) return;
-
-  let mult = App.currentMultiplier;
-  let score = 0, isDouble = false, label = "";
-
-  if (target === 0) { score = 0; label = "Miss"; }
-  else if (target === 50) { score = 50; mult = 2; isDouble = true; label = "Bull"; }
-  else if (target === 25) { score = 25; mult = 1; label = "25"; }
-  else {
-    if (mult === 3) label = `T${target}`;
-    else if (mult === 2) { label = `D${target}`; isDouble = true; }
-    else label = `${target}`;
-    score = target * mult;
-  }
-
-  App.keypadDarts.push({ target, multiplier: mult, score, isDouble, label });
-  App.setMultiplier(1);
-  App.updateKeypadSlots();
-
-  // If bust or checkout occurred in <3 darts, notify camera to disarm remaining darts for this visit
-  const preview = App.getKeypadPreviewState();
-  if (preview.ended && App.sync && App.activeMatch) {
-    App.sync.sendCamera({
-      visitKey: App.activeMatch.getActiveVisitKey(),
-      visitEndedEarly: true,
-      bust: preview.bust,
-      legWon: preview.won,
-      dartsCount: App.keypadDarts.length
-    });
-  }
-};
-
-App.updateKeypadSlots = function() {
-  const preview = App.getKeypadPreviewState();
-  for (let i = 1; i <= 3; i++) {
-    const slot = document.getElementById(`slot-${i}`);
-    const val = document.getElementById(`slot-val-${i}`);
-    const dart = App.keypadDarts[i - 1];
-    if (dart) {
-      val.textContent = dart.label;
-      slot.classList.remove("active");
-    } else {
-      val.textContent = "-";
-      if (!preview.ended && i === App.keypadDarts.length + 1) slot.classList.add("active");
-      else slot.classList.remove("active");
-    }
-  }
-  const total = App.keypadDarts.reduce((acc, d) => acc + d.score, 0);
-  const totalEl = document.getElementById("keypad-visit-total");
-  if (preview.bust) totalEl.textContent = "BUST (0)";
-  else if (preview.won) totalEl.textContent = `${total} (CHECKOUT!)`;
-  else totalEl.textContent = total;
-};
-
-App.resetKeypad = function() {
-  App.keypadDarts = [];
-  App.setMultiplier(1);
-  App.updateKeypadSlots();
 };
 
 App.initKeypad = function() {
+  const keypadCtrl = App.createKeypadController({
+    prefix: "",
+    slotTitle: "Click to remove dart",
+    getScoreState: () => {
+      const match = App.activeMatch;
+      if (!match || !match.currentLeg) return null;
+      return {
+        activeScore: match.currentLeg.scores[match.currentTurn],
+        doubleOut: match.doubleOut
+      };
+    },
+    onCameraEarlyEnd: (payload) => {
+      if (App.sync && App.activeMatch) {
+        App.sync.sendCamera({ visitKey: App.activeMatch.getActiveVisitKey(), ...payload });
+      }
+    },
+    onSubmit: ({ total, dartsCount, doubleAttempts, dartBreakdown }) => {
+      const match = App.activeMatch;
+      if (!match || match.isFinished) return false;
+      if (match.bullOffAfterRounds > 0 &&
+          match.currentLeg.visits[0].length >= match.bullOffAfterRounds &&
+          match.currentLeg.visits[1].length >= match.bullOffAfterRounds) {
+        App.openBullOffModal();
+        return false;
+      }
+      match.recordVisit({ score: total, dartsCount, doubleAttempts, dartBreakdown });
+      const lastVisit = match.history.length > 0 ? match.history[match.history.length - 1].visit : null;
+      if (lastVisit && App.commitVisitToDataset) {
+        App.commitVisitToDataset(lastVisit, match);
+      }
+      App.renderScorer();
+      return true;
+    }
+  });
+  App.resetKeypad = keypadCtrl.reset;
+  keypadCtrl.init();
+
   const tabNum = document.getElementById("tab-mode-numeric");
   const tabKey = document.getElementById("tab-mode-keypad");
   const wrapNum = document.getElementById("mode-numeric-wrap");
@@ -200,34 +319,18 @@ App.initKeypad = function() {
   tabKey.addEventListener("click", () => {
     tabKey.classList.add("active"); tabNum.classList.remove("active");
     wrapNum.style.display = "none"; wrapKey.style.display = "flex";
-    App.updateKeypadSlots();
+    keypadCtrl.updateSlots();
   });
-
-  for (let i = 1; i <= 3; i++) {
-    const slotEl = document.getElementById(`slot-${i}`);
-    if (slotEl) {
-      slotEl.style.cursor = "pointer";
-      slotEl.title = "Click to remove dart";
-      slotEl.addEventListener("click", () => {
-        if (App.keypadDarts.length >= i) {
-          App.keypadDarts.splice(i - 1);
-          App.updateKeypadSlots();
-        }
-      });
-    }
-  }
 
   const numInput = document.getElementById("input-numeric-score");
-  document.querySelectorAll(".double-count-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".double-count-btn").forEach(b => b.classList.remove("selected"));
-      btn.classList.add("selected");
-      selectedDoubleAttempts = parseInt(btn.dataset.count, 10);
-    });
-  });
-
   document.getElementById("btn-submit-numeric").addEventListener("click", () => App.submitNumericScore(numInput.value));
-  numInput.addEventListener("keydown", (e) => { if (e.key === "Enter") App.submitNumericScore(numInput.value); });
+  numInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      App.submitNumericScore(numInput.value);
+    }
+  });
   document.getElementById("btn-bust-numeric").addEventListener("click", () => App.submitNumericScore(0, true));
 
   document.querySelectorAll(".common-btn").forEach(btn => {
@@ -235,59 +338,5 @@ App.initKeypad = function() {
       numInput.value = btn.dataset.score;
       App.submitNumericScore(btn.dataset.score);
     });
-  });
-
-  const targets = document.getElementById("keypad-targets");
-  targets.innerHTML = "";
-  const frag = document.createDocumentFragment();
-  for (let i = 1; i <= 20; i++) {
-    const btn = document.createElement("button");
-    btn.className = "target-btn";
-    btn.textContent = i;
-    btn.addEventListener("click", () => App.handleDartInput(i));
-    frag.appendChild(btn);
-  }
-  const miss = document.createElement("button");
-  miss.className = "target-btn";
-  miss.textContent = "Miss (0)";
-  miss.addEventListener("click", () => App.handleDartInput(0));
-  frag.appendChild(miss);
-
-  const bull = document.createElement("button");
-  bull.className = "target-btn bull";
-  bull.textContent = "25";
-  bull.addEventListener("click", () => App.handleDartInput(25));
-  frag.appendChild(bull);
-
-  const dbull = document.createElement("button");
-  dbull.className = "target-btn d-bull";
-  dbull.textContent = "Bull (50)";
-  dbull.addEventListener("click", () => App.handleDartInput(50));
-  frag.appendChild(dbull);
-  targets.appendChild(frag);
-
-  document.getElementById("mult-single").addEventListener("click", () => App.setMultiplier(1));
-  document.getElementById("mult-double").addEventListener("click", () => App.setMultiplier(2));
-  document.getElementById("mult-triple").addEventListener("click", () => App.setMultiplier(3));
-
-  document.getElementById("btn-clear-keypad-darts").addEventListener("click", App.resetKeypad);
-  document.getElementById("btn-submit-keypad-visit").addEventListener("click", () => {
-    const match = App.activeMatch;
-    if (App.keypadDarts.length === 0 || !match || match.isFinished) return;
-    if (match.bullOffAfterRounds > 0 &&
-        match.currentLeg.visits[0].length >= match.bullOffAfterRounds &&
-        match.currentLeg.visits[1].length >= match.bullOffAfterRounds) {
-      App.openBullOffModal();
-      return;
-    }
-    const total = App.keypadDarts.reduce((acc, d) => acc + d.score, 0);
-    const doubleAttempts = App.keypadDarts.filter(d => d.isDouble).length;
-    match.recordVisit({ score: total, dartsCount: App.keypadDarts.length, doubleAttempts, dartBreakdown: [...App.keypadDarts] });
-    const lastVisit = match.history.length > 0 ? match.history[match.history.length - 1].visit : null;
-    if (lastVisit && App.commitVisitToDataset) {
-      App.commitVisitToDataset(lastVisit, match);
-    }
-    App.resetKeypad();
-    App.renderScorer();
   });
 };

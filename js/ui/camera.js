@@ -110,6 +110,11 @@ App.initCamera = function() {
   const snapCanvas = document.createElement("canvas");
   const snapCtx = snapCanvas.getContext("2d");
 
+  const previewCanvas = document.createElement("canvas");
+  const previewCtx = previewCanvas.getContext("2d");
+  let previewTimer = null;
+  let previewInFlight = false;
+
   // Luma frame references: { gray: Uint8Array, mean: number }
   let prevFrame = null;
   let refFrame = null;
@@ -338,6 +343,7 @@ App.initCamera = function() {
       }
       updateDebugBar("ready");
       startDetectionLoop();
+      startPreviewLoop();
     };
 
     const tryPlay = () => {
@@ -371,6 +377,37 @@ App.initCamera = function() {
     tryPlay();
     if (video.readyState >= 1 && video.videoWidth > 0) onVideoReady();
     updateDebugBar("attached");
+  }
+
+  function startPreviewLoop() {
+    if (previewTimer) return;
+    previewTimer = setInterval(() => {
+      if (previewInFlight || !video || !video.videoWidth || video.readyState < 2 || video.paused) return;
+      const scale = Math.min(1, 480 / video.videoWidth);
+      const pw = Math.max(1, Math.round(video.videoWidth * scale));
+      const ph = Math.max(1, Math.round(video.videoHeight * scale));
+      if (previewCanvas.width !== pw || previewCanvas.height !== ph) {
+        previewCanvas.width = pw;
+        previewCanvas.height = ph;
+      }
+      previewCtx.drawImage(video, 0, 0, pw, ph);
+      previewInFlight = true;
+      previewCanvas.toBlob((blob) => {
+        if (!blob) { previewInFlight = false; return; }
+        const base = (sync && sync.serverBase) || "";
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 1500);
+        fetch(`${base}/api/camera/preview`, {
+          method: "POST",
+          headers: { "Content-Type": "image/jpeg" },
+          body: blob,
+          signal: ctrl.signal
+        }).catch(() => {}).finally(() => {
+          clearTimeout(t);
+          previewInFlight = false;
+        });
+      }, "image/jpeg", 0.65);
+    }, 200);
   }
 
   setInterval(() => updateDebugBar(), 2000);
@@ -713,25 +750,22 @@ App.initCamera = function() {
     if (isFlushingFallbacks || !fallbackQueue.length) return;
     isFlushingFallbacks = true;
     const base = (sync && sync.serverBase) || "";
-    const remaining = [];
-    for (const item of fallbackQueue) {
+    for (const item of [...fallbackQueue]) {
       try {
         const r = await fetch(`${base}/api/capture`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(item)
         });
-        if (!r.ok) {
-          remaining.push(item);
-        } else if (item.visitKey === activeVisitKey && item.dartIndex >= 1 && item.dartIndex <= 3) {
-          localOnlySlots[item.dartIndex - 1] = false;
+        if (r.ok) {
+          const idx = fallbackQueue.findIndex(q => q.visitKey === item.visitKey && q.dartIndex === item.dartIndex);
+          if (idx !== -1) fallbackQueue.splice(idx, 1);
+          if (item.visitKey === activeVisitKey && item.dartIndex >= 1 && item.dartIndex <= 3) {
+            localOnlySlots[item.dartIndex - 1] = false;
+          }
         }
-      } catch (e) {
-        remaining.push(item);
-      }
+      } catch (e) {}
     }
-    fallbackQueue.length = 0;
-    fallbackQueue.push(...remaining);
     if (fallbackNotice) fallbackNotice.style.display = fallbackQueue.length > 0 ? "block" : "none";
     isFlushingFallbacks = false;
   }

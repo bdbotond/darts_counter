@@ -10,16 +10,12 @@
         this.matchSettings = {
           startingScore: config.startingScore || 501,
           legsToWin: config.legsToWin || 3,
-          maxLegs: config.maxLegs || 0,
           doubleOut: config.doubleOut !== false,
           trackDoubles: config.trackDoubles !== false,
           bullOffAfterRounds: parseInt(config.bullOffAfterRounds, 10) || 0
         };
-        this.repechageConfig = config.repechageConfig || {
-          enabled: false,
-          fromRound: 0,
-          toRound: 0,
-          reEntryRound: 1
+        this.repechageConfig = {
+          enabled: Boolean(config.repechageConfig && config.repechageConfig.enabled)
         };
         this.enableBronzeMatch = config.enableBronzeMatch !== false;
         this.seedBracket = config.seedBracket;
@@ -97,7 +93,6 @@
             legsFor: 0,
             legsAgainst: 0,
             legDiff: 0,
-            diff: 0,
             points: 0,
             totalScore: 0,
             totalDarts: 0,
@@ -124,9 +119,7 @@
               else { s1.points += 1; s2.points += 1; }
 
               s1.legDiff = s1.legsFor - s1.legsAgainst;
-              s1.diff = s1.legDiff;
               s2.legDiff = s2.legsFor - s2.legsAgainst;
-              s2.diff = s2.legDiff;
 
               const reg = this.matchStatsRegistry && this.matchStatsRegistry[m.id];
               if (reg) {
@@ -192,15 +185,6 @@
         });
       }
 
-      getGroupStandings(groupId) {
-        const group = this.groups.find(g => g.id === groupId);
-        return group ? group.standings : [];
-      }
-
-      advanceFromGroupsToKnockout(strategy = undefined) {
-        return this.generateKnockoutFromGroups(strategy);
-      }
-
       generateKnockoutFromGroups(strategy = undefined) {
         if (strategy) this.knockoutStrategy = strategy;
         const currentStrategy = this.knockoutStrategy || "crossover";
@@ -226,305 +210,74 @@
           return 0;
         };
 
-        if (G === 1) {
-          const pList = this.groups[0].standings.slice(0, advance).map(s => s.player);
-          let size = 2;
-          while (size < pList.length) size *= 2;
-          while (pList.length < size) pList.push("BYE");
-          return pList;
-        }
-
-        if (advance === 1) {
-          let winners = this.groups.map(g => ({
-            player: g.standings[0]?.player || "BYE",
-            group: g.id,
-            stats: g.standings[0] || {}
-          }));
-          if (strategy === "seeded") {
-            winners.sort((a, b) => rankStatsFn(a.stats, b.stats));
-          } else if (strategy === "random") {
-            for (let i = winners.length - 1; i > 0; i--) {
-              const j = Math.floor(Math.random() * (i + 1));
-              [winners[i], winners[j]] = [winners[j], winners[i]];
+        const qualifiers = [];
+        for (let r = 0; r < advance; r++) {
+          this.groups.forEach((g, gIdx) => {
+            const entry = g.standings[r];
+            if (entry && entry.player && entry.player !== "BYE") {
+              qualifiers.push({
+                player: entry.player,
+                group: g.id,
+                groupIdx: gIdx,
+                rank: r,
+                stats: entry
+              });
             }
-          }
-          let size = 2;
-          while (size < winners.length) size *= 2;
-          const slots = [];
-          for (let i = 0; i < size; i++) slots.push(winners[i] ? winners[i].player : "BYE");
-          return slots;
+          });
         }
 
-        // advance >= 2
-        const totalQualifiers = G * advance;
+        const Q = qualifiers.length;
+        if (Q === 0) return [];
+
         let size = 2;
-        while (size < totalQualifiers) size *= 2;
-        const numMatches = size / 2;
-        const halfMatches = numMatches / 2;
+        while (size < Q) size *= 2;
+        const seedOrder = Tournament.getBracketSeedOrder(size);
 
-        const topRanks = Math.ceil(advance / 2);
-        const winners = [];
-        for (let r = 0; r < topRanks; r++) {
-          this.groups.forEach(g => {
-            winners.push({
-              player: g.standings[r]?.player || "BYE",
-              group: g.id,
-              rank: r,
-              stats: g.standings[r] || {}
-            });
-          });
-        }
-
-        const runners = [];
-        for (let r = topRanks; r < advance; r++) {
-          this.groups.forEach(g => {
-            runners.push({
-              player: g.standings[r]?.player || "BYE",
-              group: g.id,
-              rank: r,
-              stats: g.standings[r] || {}
-            });
-          });
-        }
+        let ordered = [];
 
         if (strategy === "seeded") {
-          winners.sort((a, b) => rankStatsFn(a.stats, b.stats));
-          runners.sort((a, b) => rankStatsFn(a.stats, b.stats));
-
-          const matches = Array.from({ length: numMatches }, () => ({ p1: null, p2: null, g1: null, g2: null }));
-
-          const winnerMatchPositions = [];
-          if (numMatches === 2) {
-            winnerMatchPositions.push(0, 1);
-          } else if (numMatches === 4) {
-            winnerMatchPositions.push(0, 3, 2, 1);
-          } else if (numMatches === 8) {
-            winnerMatchPositions.push(0, 7, 4, 3, 2, 5, 6, 1);
-          } else {
-            for (let i = 0; i < numMatches; i++) {
-              winnerMatchPositions.push(i % 2 === 0 ? Math.floor(i / 2) : (numMatches - 1 - Math.floor(i / 2)));
-            }
-          }
-
-          winners.forEach((w, idx) => {
-            if (idx < winnerMatchPositions.length) {
-              const mIdx = winnerMatchPositions[idx];
-              matches[mIdx].p1 = w.player;
-              matches[mIdx].g1 = w.group;
-            }
-          });
-
-          const availableRunners = [...runners].reverse();
-          for (let m = 0; m < numMatches; m++) {
-            const match = matches[m];
-            if (!match.p1) continue;
-            const isUpper = m < halfMatches;
-            let candIdx = availableRunners.findIndex(r => {
-              if (r.group === match.g1) return false;
-              const wMatch = matches.findIndex(om => om.g1 === r.group);
-              if (wMatch !== -1 && (wMatch < halfMatches) === isUpper) return false;
-              return true;
-            });
-            if (candIdx === -1) {
-              candIdx = availableRunners.findIndex(r => r.group !== match.g1);
-            }
-            if (candIdx === -1 && availableRunners.length > 0) candIdx = 0;
-
-            if (candIdx !== -1) {
-              const r = availableRunners.splice(candIdx, 1)[0];
-              match.p2 = r.player;
-              match.g2 = r.group;
-            } else {
-              match.p2 = "BYE";
-            }
-          }
-
-          matches.forEach(m => {
-            if (!m.p1) m.p1 = "BYE";
-            if (!m.p2) m.p2 = "BYE";
-          });
-
-          const slots = [];
-          matches.forEach(m => slots.push(m.p1, m.p2));
-          return slots;
-        }
-
-        if (strategy === "random") {
-          function shuffle(arr) {
+          ordered = [...qualifiers].sort((a, b) => (a.rank - b.rank) || rankStatsFn(a.stats, b.stats));
+        } else if (strategy === "random") {
+          const shuffle = (arr) => {
             const a = [...arr];
             for (let i = a.length - 1; i > 0; i--) {
               const j = Math.floor(Math.random() * (i + 1));
               [a[i], a[j]] = [a[j], a[i]];
             }
             return a;
-          }
-
-          for (let attempt = 0; attempt < 50; attempt++) {
-            const shufWinners = shuffle(winners);
-            const matches = Array.from({ length: numMatches }, () => ({ p1: null, p2: null, g1: null, g2: null }));
-
-            shufWinners.forEach((w, idx) => {
-              if (idx < numMatches) {
-                matches[idx].p1 = w.player;
-                matches[idx].g1 = w.group;
-              }
-            });
-
-            const shufRunners = shuffle(runners);
-            let valid = true;
-
-            for (let m = 0; m < numMatches; m++) {
-              const match = matches[m];
-              if (!match.p1) continue;
-              const isUpper = m < halfMatches;
-              const candIdx = shufRunners.findIndex(r => {
-                if (r.group === match.g1) return false;
-                const wMatch = matches.findIndex(om => om.g1 === r.group);
-                if (wMatch !== -1 && (wMatch < halfMatches) === isUpper) return false;
-                return true;
-              });
-
-              if (candIdx === -1) {
-                valid = false;
-                break;
-              }
-              const r = shufRunners.splice(candIdx, 1)[0];
-              match.p2 = r.player;
-              match.g2 = r.group;
-            }
-
-            if (valid) {
-              matches.forEach(m => {
-                if (!m.p1) m.p1 = "BYE";
-                if (!m.p2) m.p2 = "BYE";
-              });
-              const slots = [];
-              matches.forEach(m => slots.push(m.p1, m.p2));
-              return slots;
-            }
-          }
-        }
-
-        // Default: "crossover"
-        if (G === 2) {
-          const gA = this.groups[0].standings;
-          const gB = this.groups[1].standings;
-          const matches = Array.from({ length: numMatches }, () => ({ p1: "BYE", p2: "BYE" }));
-          for (let i = 0; i < advance; i++) {
-            const opp = advance - 1 - i;
-            const pA = gA[i]?.player || "BYE";
-            const pB = gB[opp]?.player || "BYE";
-            if (i % 2 === 0) {
-              const mIdx = Math.floor(i / 2);
-              if (mIdx < halfMatches) matches[mIdx] = { p1: pA, p2: pB };
-            } else {
-              const mIdx = halfMatches + Math.floor(i / 2);
-              if (mIdx < numMatches) matches[mIdx] = { p1: pB, p2: pA };
-            }
-          }
-          const slots = [];
-          matches.forEach(m => slots.push(m.p1, m.p2));
-          return slots;
-        }
-
-        const matches = Array.from({ length: numMatches }, () => ({ p1: null, p2: null, g1: null, g2: null }));
-
-        if (G % 2 === 0) {
-          const numPairs = G / 2;
-          for (let k = 0; k < numPairs; k++) {
-            const gX = this.groups[2 * k];
-            const gY = this.groups[2 * k + 1];
-            for (let i = 0; i < advance; i++) {
-              const opp = advance - 1 - i;
-              const pX = gX.standings[i]?.player || "BYE";
-              const pY = gY.standings[opp]?.player || "BYE";
-              const slotOffset = k + Math.floor(i / 2) * numPairs;
-              if (i % 2 === 0) {
-                if (slotOffset < halfMatches) {
-                  matches[slotOffset] = { p1: pX, p2: pY, g1: gX.id, g2: gY.id };
-                }
-              } else {
-                const lowerIdx = halfMatches + slotOffset;
-                if (lowerIdx < numMatches) {
-                  matches[lowerIdx] = { p1: pY, p2: pX, g1: gY.id, g2: gX.id };
-                }
-              }
-            }
-          }
-          for (let m = 0; m < numMatches; m++) {
-            if (!matches[m].p1 && !matches[m].p2) {
-              matches[m] = { p1: "BYE", p2: "BYE", g1: null, g2: null };
-            }
+          };
+          for (let r = 0; r < advance; r++) {
+            const tier = qualifiers.filter(q => q.rank === r);
+            ordered.push(...shuffle(tier));
           }
         } else {
-          // Odd G (e.g. G=3, 5, 7)
-          const rankedWinners = [...winners].sort((a, b) => (a.rank - b.rank) || rankStatsFn(a.stats, b.stats));
-          const byesNeeded = size - totalQualifiers;
-
-          for (let i = 0; i < byesNeeded && i < rankedWinners.length; i++) {
-            const w = rankedWinners[i];
-            const isUpper = (i % 2 === 0);
-            const matchIdx = isUpper ? Math.floor(i / 2) : (halfMatches + Math.floor(i / 2));
-            matches[matchIdx] = { p1: w.player, p2: "BYE", g1: w.group, g2: null };
+          // "crossover": rank 0 winners take top seeds (split evenly across halves),
+          // remaining qualifiers fill remaining seeds avoiding same-group R1 opponents.
+          const winners = qualifiers.filter(q => q.rank === 0);
+          const pool = [];
+          for (let r = 1; r < advance; r++) {
+            pool.push(...qualifiers.filter(q => q.rank === r));
           }
-
-          const upperAvailable = [];
-          const lowerAvailable = [];
-          const availRunners = [...runners];
-
-          winners.forEach(w => {
-            const mIdx = matches.findIndex(m => m.p1 === w.player);
-            const rIdx = availRunners.findIndex(item => item.group === w.group);
-            const r = rIdx !== -1 ? availRunners.splice(rIdx, 1)[0] : null;
-            if (mIdx !== -1) {
-              if (r) {
-                if (mIdx < halfMatches) lowerAvailable.push(r);
-                else upperAvailable.push(r);
-              }
-            } else {
-              const emptyUpper = matches.slice(0, halfMatches).filter(m => !m.p1 || !m.p2).length;
-              const emptyLower = matches.slice(halfMatches).filter(m => !m.p1 || !m.p2).length;
-              if (emptyLower >= emptyUpper) {
-                lowerAvailable.push(w);
-                if (r) upperAvailable.push(r);
-              } else {
-                upperAvailable.push(w);
-                if (r) lowerAvailable.push(r);
-              }
-            }
-          });
-          availRunners.forEach((r, idx) => {
-            if (idx % 2 === 0) upperAvailable.push(r);
-            else lowerAvailable.push(r);
-          });
-
-          const fillHalf = (halfStart, halfEnd, available) => {
-            for (let m = halfStart; m < halfEnd; m++) {
-              if (!matches[m].p1 && available.length > 0) {
-                const item = available.shift();
-                matches[m].p1 = item.player;
-                matches[m].g1 = item.group;
-              }
-              if (!matches[m].p2 && available.length > 0) {
-                const candIdx = available.findIndex(c => c.group !== matches[m].g1);
-                const item = candIdx !== -1 ? available.splice(candIdx, 1)[0] : available.shift();
-                matches[m].p2 = item.player;
-                matches[m].g2 = item.group;
-              }
-            }
-          };
-          fillHalf(0, halfMatches, upperAvailable);
-          fillHalf(halfMatches, numMatches, lowerAvailable);
+          // Order rank-0 winners so top seeds map cleanly (for 4-group, A1->M0, C1->M1, B1->M2, D1->M3)
+          if (winners.length === 4 && size === 8) {
+            ordered = [winners[0], winners[1], winners[3], winners[2]];
+          } else {
+            ordered = [...winners];
+          }
+          const numMatches = size / 2;
+          for (let s = ordered.length + 1; s <= Q; s++) {
+            const oppSeed = size + 1 - s;
+            const opp = (oppSeed <= ordered.length) ? ordered[oppSeed - 1] : null;
+            // For opponent slots (s > numMatches), prefer worst rank first; for primary slots, best rank first
+            const searchOrder = (s > numMatches) ? [...pool].reverse() : pool;
+            let pick = opp ? searchOrder.find(q => q.groupIdx !== opp.groupIdx) : null;
+            if (!pick) pick = searchOrder[0];
+            ordered.push(pick);
+            pool.splice(pool.indexOf(pick), 1);
+          }
         }
 
-        matches.forEach(m => {
-          if (!m.p1) m.p1 = "BYE";
-          if (!m.p2) m.p2 = "BYE";
-        });
-
-        const slots = [];
-        matches.forEach(m => slots.push(m.p1, m.p2));
-        return slots;
+        return seedOrder.map(s => (s <= Q ? ordered[s - 1].player : "BYE"));
       }
 
       initDirectKnockout() {
@@ -543,6 +296,22 @@
           order = nextOrder;
         }
         return order;
+      }
+
+      makeMatch(id, roundIndex, matchIndex, stage, stageName, player1 = null, player2 = null) {
+        return {
+          id,
+          roundIndex,
+          matchIndex,
+          stage,
+          stageName,
+          player1,
+          player2,
+          legsP1: 0,
+          legsP2: 0,
+          winner: null,
+          isFinished: false
+        };
       }
 
       createBracket(playerList, seedOverride = undefined) {
@@ -569,19 +338,8 @@
           const roundMatchesCount = size / 2;
 
           for (let i = 0; i < roundMatchesCount; i++) {
-            const match = {
-              id: `ko_r1_m${i + 1}`,
-              roundIndex: 0,
-              matchIndex: i,
-              stage: "knockout",
-              stageName: (size === 2) ? "🏆 Grand Final" : ((size === 4) ? "Semi-Finals" : ((size === 8) ? "Quarter-Finals" : "Round 1")),
-              player1: bracketPlayers[i * 2],
-              player2: bracketPlayers[i * 2 + 1],
-              legsP1: 0,
-              legsP2: 0,
-              winner: null,
-              isFinished: false
-            };
+            const stageName = (size === 2) ? "🏆 Grand Final" : ((size === 4) ? "Semi-Finals" : ((size === 8) ? "Quarter-Finals" : "Round 1"));
+            const match = this.makeMatch(`ko_r1_m${i + 1}`, 0, i, "knockout", stageName, bracketPlayers[i * 2], bracketPlayers[i * 2 + 1]);
             this.checkByeMatch(match);
             firstRoundMatches.push(match);
           }
@@ -592,19 +350,8 @@
           while (currentCount >= 1) {
             const round = [];
             for (let i = 0; i < currentCount; i++) {
-              round.push({
-                id: `ko_r${rIdx + 1}_m${i + 1}`,
-                roundIndex: rIdx,
-                matchIndex: i,
-                stage: "knockout",
-                stageName: (currentCount === 1) ? "🏆 Grand Final" : ((currentCount === 2) ? "Semi-Finals" : ((currentCount === 4) ? "Quarter-Finals" : `Round ${rIdx + 1}`)),
-                player1: null,
-                player2: null,
-                legsP1: 0,
-                legsP2: 0,
-                winner: null,
-                isFinished: false
-              });
+              const stageName = (currentCount === 1) ? "🏆 Grand Final" : ((currentCount === 2) ? "Semi-Finals" : ((currentCount === 4) ? "Quarter-Finals" : `Round ${rIdx + 1}`));
+              round.push(this.makeMatch(`ko_r${rIdx + 1}_m${i + 1}`, rIdx, i, "knockout", stageName));
             }
             this.knockoutRounds.push(round);
             currentCount /= 2;
@@ -617,19 +364,8 @@
           const firstRoundMatches = [];
 
           for (let i = 0; i < roundMatchesCount; i++) {
-            const match = {
-              id: `ko_r1_m${i + 1}`,
-              roundIndex: 0,
-              matchIndex: i,
-              stage: "knockout",
-              stageName: (size === 4) ? "Round 1 (Half-Finals)" : ((size === 8) ? "Quarter-Finals" : "Round 1"),
-              player1: bracketPlayers[i * 2],
-              player2: bracketPlayers[i * 2 + 1],
-              legsP1: 0,
-              legsP2: 0,
-              winner: null,
-              isFinished: false
-            };
+            const stageName = (size === 4) ? "Round 1 (Half-Finals)" : ((size === 8) ? "Quarter-Finals" : "Round 1");
+            const match = this.makeMatch(`ko_r1_m${i + 1}`, 0, i, "knockout", stageName, bracketPlayers[i * 2], bracketPlayers[i * 2 + 1]);
             this.checkByeMatch(match);
             firstRoundMatches.push(match);
           }
@@ -640,19 +376,8 @@
           while (currentCount >= 2) {
             const round = [];
             for (let i = 0; i < currentCount; i++) {
-              round.push({
-                id: `ko_r${rIdx + 1}_m${i + 1}`,
-                roundIndex: rIdx,
-                matchIndex: i,
-                stage: "knockout",
-                stageName: (currentCount === 2) ? "Main Half-Finals" : `Round ${rIdx + 1}`,
-                player1: null,
-                player2: null,
-                legsP1: 0,
-                legsP2: 0,
-                winner: null,
-                isFinished: false
-              });
+              const stageName = (currentCount === 2) ? "Main Half-Finals" : `Round ${rIdx + 1}`;
+              round.push(this.makeMatch(`ko_r${rIdx + 1}_m${i + 1}`, rIdx, i, "knockout", stageName));
             }
             this.knockoutRounds.push(round);
             currentCount /= 2;
@@ -661,50 +386,14 @@
 
           // Semi-Finals (2 matches)
           this.knockoutRounds.push([
-            {
-              id: `ko_r${rIdx + 1}_m1`,
-              roundIndex: rIdx,
-              matchIndex: 0,
-              stage: "knockout",
-              stageName: "Semi-Final 1 (Top Main vs Bottom Rep)",
-              player1: null,
-              player2: null,
-              legsP1: 0,
-              legsP2: 0,
-              winner: null,
-              isFinished: false
-            },
-            {
-              id: `ko_r${rIdx + 1}_m2`,
-              roundIndex: rIdx,
-              matchIndex: 1,
-              stage: "knockout",
-              stageName: "Semi-Final 2 (Bottom Main vs Top Rep)",
-              player1: null,
-              player2: null,
-              legsP1: 0,
-              legsP2: 0,
-              winner: null,
-              isFinished: false
-            }
+            this.makeMatch(`ko_r${rIdx + 1}_m1`, rIdx, 0, "knockout", "Semi-Final 1 (Top Main vs Bottom Rep)"),
+            this.makeMatch(`ko_r${rIdx + 1}_m2`, rIdx, 1, "knockout", "Semi-Final 2 (Bottom Main vs Top Rep)")
           ]);
           rIdx++;
 
           // Grand Final (1 match)
           this.knockoutRounds.push([
-            {
-              id: `ko_r${rIdx + 1}_m1`,
-              roundIndex: rIdx,
-              matchIndex: 0,
-              stage: "knockout",
-              stageName: "🏆 Grand Final",
-              player1: null,
-              player2: null,
-              legsP1: 0,
-              legsP2: 0,
-              winner: null,
-              isFinished: false
-            }
+            this.makeMatch(`ko_r${rIdx + 1}_m1`, rIdx, 0, "knockout", "🏆 Grand Final")
           ]);
 
           // Repechage rounds
@@ -713,32 +402,8 @@
           if (p === 2) {
             // size 4
             this.repechageRounds.push([
-              {
-                id: "ko_rep_r1_m1",
-                roundIndex: 0,
-                matchIndex: 0,
-                stage: "repechage",
-                stageName: "Top Repechage Final",
-                player1: null,
-                player2: "BYE",
-                legsP1: 0,
-                legsP2: 0,
-                winner: null,
-                isFinished: false
-              },
-              {
-                id: "ko_rep_r1_m2",
-                roundIndex: 0,
-                matchIndex: 1,
-                stage: "repechage",
-                stageName: "Bottom Repechage Final",
-                player1: null,
-                player2: "BYE",
-                legsP1: 0,
-                legsP2: 0,
-                winner: null,
-                isFinished: false
-              }
+              this.makeMatch("ko_rep_r1_m1", 0, 0, "repechage", "Top Repechage Final", null, "BYE"),
+              this.makeMatch("ko_rep_r1_m2", 0, 1, "repechage", "Bottom Repechage Final", null, "BYE")
             ]);
           } else {
             const totalRepRounds = 2 * (p - 2);
@@ -752,19 +417,7 @@
                 let name = `Repechage Round ${s + 1}`;
                 if (isRepFinal) name = (i === 0) ? "Top Repechage Final" : "Bottom Repechage Final";
                 else if (s === 0) name = `Repechage Round 1 (${i < curRepCount / 2 ? "Top" : "Bottom"})`;
-                round.push({
-                  id: `ko_rep_r${s + 1}_m${i + 1}`,
-                  roundIndex: s,
-                  matchIndex: i,
-                  stage: "repechage",
-                  stageName: name,
-                  player1: null,
-                  player2: null,
-                  legsP1: 0,
-                  legsP2: 0,
-                  winner: null,
-                  isFinished: false
-                });
+                round.push(this.makeMatch(`ko_rep_r${s + 1}_m${i + 1}`, s, i, "repechage", name));
               }
               this.repechageRounds.push(round);
             }
@@ -772,19 +425,7 @@
         }
 
         if (this.enableBronzeMatch && this.knockoutRounds.length >= 2) {
-          this.bronzeMatch = {
-            id: "ko_bronze_m1",
-            roundIndex: -1,
-            matchIndex: 0,
-            stage: "bronze",
-            stageName: "🥉 3rd Place Playoff",
-            player1: null,
-            player2: null,
-            legsP1: 0,
-            legsP2: 0,
-            winner: null,
-            isFinished: false
-          };
+          this.bronzeMatch = this.makeMatch("ko_bronze_m1", -1, 0, "bronze", "🥉 3rd Place Playoff");
         } else {
           this.bronzeMatch = null;
         }
@@ -1059,57 +700,44 @@
         }
       }
 
+      allMatches() {
+        const list = [];
+        if (Array.isArray(this.groups)) {
+          this.groups.forEach(g => {
+            if (Array.isArray(g.matches)) list.push(...g.matches);
+          });
+        }
+        if (Array.isArray(this.knockoutRounds)) {
+          this.knockoutRounds.forEach(r => {
+            if (Array.isArray(r)) list.push(...r);
+          });
+        }
+        if (Array.isArray(this.repechageRounds)) {
+          this.repechageRounds.forEach(r => {
+            if (Array.isArray(r)) list.push(...r);
+          });
+        }
+        if (this.bronzeMatch) list.push(this.bronzeMatch);
+        return list;
+      }
+
+      findMatch(matchId) {
+        return this.allMatches().find(m => m.id === matchId) || null;
+      }
+
       recordMatchResult(matchId, { winner, legsP1, legsP2, p1Stats, p2Stats }) {
         this.matchStatsRegistry[matchId] = { winner, legsP1, legsP2, p1Stats, p2Stats, timestamp: Date.now() };
 
-        let found = false;
-        for (const group of this.groups) {
-          const match = group.matches.find(m => m.id === matchId);
-          if (match) {
-            match.winner = winner;
-            match.legsP1 = legsP1;
-            match.legsP2 = legsP2;
-            match.isFinished = true;
-            this.updateGroupStandings(group);
-            found = true;
-            break;
+        const match = this.findMatch(matchId);
+        if (match) {
+          match.winner = winner;
+          match.legsP1 = legsP1;
+          match.legsP2 = legsP2;
+          match.isFinished = true;
+          if (match.stage === "group" && match.groupId) {
+            const group = this.groups.find(g => g.id === match.groupId);
+            if (group) this.updateGroupStandings(group);
           }
-        }
-
-        if (!found) {
-          for (const round of this.knockoutRounds) {
-            const match = round.find(m => m.id === matchId);
-            if (match) {
-              match.winner = winner;
-              match.legsP1 = legsP1;
-              match.legsP2 = legsP2;
-              match.isFinished = true;
-              found = true;
-              break;
-            }
-          }
-        }
-
-        if (!found && this.repechageRounds) {
-          for (const round of this.repechageRounds) {
-            const match = round.find(m => m.id === matchId);
-            if (match) {
-              match.winner = winner;
-              match.legsP1 = legsP1;
-              match.legsP2 = legsP2;
-              match.isFinished = true;
-              found = true;
-              break;
-            }
-          }
-        }
-
-        if (!found && this.bronzeMatch && this.bronzeMatch.id === matchId) {
-          this.bronzeMatch.winner = winner;
-          this.bronzeMatch.legsP1 = legsP1;
-          this.bronzeMatch.legsP2 = legsP2;
-          this.bronzeMatch.isFinished = true;
-          found = true;
         }
 
         this.propagateBracket();
@@ -1120,6 +748,9 @@
         if (!newName || typeof newName !== "string") return { success: false, error: "Invalid new name" };
         const trimmedNew = newName.trim();
         if (!trimmedNew) return { success: false, error: "Player name cannot be empty" };
+        if (["bye", "draw", "tbd"].includes(trimmedNew.toLowerCase())) {
+          return { success: false, error: `"${trimmedNew}" is a reserved name` };
+        }
         if (oldName === trimmedNew) return { success: true };
         if (this.players.includes(trimmedNew)) {
           return { success: false, error: `A player named "${trimmedNew}" already exists` };
@@ -1141,38 +772,14 @@
                 if (s.player === oldName) s.player = trimmedNew;
               });
             }
-            if (g.matches) {
-              g.matches.forEach(m => {
-                if (m.player1 === oldName) m.player1 = trimmedNew;
-                if (m.player2 === oldName) m.player2 = trimmedNew;
-                if (m.winner === oldName) m.winner = trimmedNew;
-              });
-            }
           });
         }
 
-        const renameInMatch = (m) => {
-          if (!m) return;
+        this.allMatches().forEach(m => {
           if (m.player1 === oldName) m.player1 = trimmedNew;
           if (m.player2 === oldName) m.player2 = trimmedNew;
           if (m.winner === oldName) m.winner = trimmedNew;
-        };
-
-        if (this.knockoutRounds && Array.isArray(this.knockoutRounds)) {
-          this.knockoutRounds.forEach(round => {
-            if (Array.isArray(round)) round.forEach(renameInMatch);
-          });
-        }
-
-        if (this.repechageRounds && Array.isArray(this.repechageRounds)) {
-          this.repechageRounds.forEach(round => {
-            if (Array.isArray(round)) round.forEach(renameInMatch);
-          });
-        }
-
-        if (this.bronzeMatch) {
-          renameInMatch(this.bronzeMatch);
-        }
+        });
 
         if (this.matchStatsRegistry && typeof this.matchStatsRegistry === "object") {
           Object.values(this.matchStatsRegistry).forEach(reg => {

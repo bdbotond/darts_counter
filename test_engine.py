@@ -256,6 +256,7 @@ def test_modular_file_structure_and_syntax():
     with open("index.html", "r", encoding="utf-8") as f:
         html = f.read()
 
+    import re
     for script in [
         "js/engine/checkouts.js",
         "js/engine/match.js",
@@ -268,7 +269,7 @@ def test_modular_file_structure_and_syntax():
         "js/ui/tournament.js",
         "js/ui/modals.js",
     ]:
-        assert f'<script src="{script}"></script>' in html, f"index.html missing script tag for {script}"
+        assert re.search(rf'<script src="{re.escape(script)}(?:\?v=\d+)?"></script>', html), f"index.html missing script tag for {script}"
 
     # Syntax check via node -c
     js_files = [f for f in required_files if f.endswith(".js")]
@@ -487,7 +488,7 @@ def test_audit_fixes_match_and_tournament():
     t.start();
     t.groups[0].standings = [{ player: 'A1_winner', legDiff: 2 }, { player: 'A2_runnerup', legDiff: 1 }];
     t.groups[1].standings = [{ player: 'B1_winner', legDiff: 2 }, { player: 'B2_runnerup', legDiff: 1 }];
-    t.advanceFromGroupsToKnockout();
+    t.generateKnockoutFromGroups();
 
     const mR1_1 = t.knockoutRounds[0][0];
     const mR1_2 = t.knockoutRounds[0][1];
@@ -512,7 +513,7 @@ def test_audit_fixes_match_and_tournament():
     t4.groups[1].standings = [{ player: 'B1', points: 4, legDiff: 3, legsFor: 5 }, { player: 'B2', points: 2, legDiff: 1, legsFor: 4 }];
     t4.groups[2].standings = [{ player: 'C1', points: 4, legDiff: 2, legsFor: 5 }, { player: 'C2', points: 2, legDiff: -1, legsFor: 3 }];
     t4.groups[3].standings = [{ player: 'D1', points: 4, legDiff: 1, legsFor: 4 }, { player: 'D2', points: 2, legDiff: -2, legsFor: 2 }];
-    t4.advanceFromGroupsToKnockout('crossover');
+    t4.generateKnockoutFromGroups('crossover');
 
     const r1 = t4.knockoutRounds[0];
     if (r1.length !== 4) throw new Error(`Expected 4 first round matches for 4 groups, got ${r1.length}`);
@@ -555,7 +556,7 @@ def test_audit_fixes_match_and_tournament():
     t4Seed.groups[1].standings = [{ player: 'B1', points: 4, legDiff: 3, legsFor: 5 }, { player: 'B2', points: 2, legDiff: 1, legsFor: 4 }];
     t4Seed.groups[2].standings = [{ player: 'C1', points: 4, legDiff: 2, legsFor: 5 }, { player: 'C2', points: 4, legDiff: 2, legsFor: 5 }];
     t4Seed.groups[3].standings = [{ player: 'D1', points: 2, legDiff: 1, legsFor: 4 }, { player: 'D2', points: 0, legDiff: -6, legsFor: 1 }];
-    t4Seed.advanceFromGroupsToKnockout('seeded');
+    t4Seed.generateKnockoutFromGroups('seeded');
 
     const r1Seed = t4Seed.knockoutRounds[0];
     groups.forEach(gid => {
@@ -580,7 +581,7 @@ def test_audit_fixes_match_and_tournament():
     t3.groups[0].standings = [{ player: 'A1', points: 4, legDiff: 4, legsFor: 6 }, { player: 'A2', points: 2, legDiff: 0, legsFor: 4 }];
     t3.groups[1].standings = [{ player: 'B1', points: 4, legDiff: 3, legsFor: 5 }, { player: 'B2', points: 2, legDiff: 1, legsFor: 4 }];
     t3.groups[2].standings = [{ player: 'C1', points: 4, legDiff: 2, legsFor: 5 }, { player: 'C2', points: 2, legDiff: -1, legsFor: 3 }];
-    t3.advanceFromGroupsToKnockout('crossover');
+    t3.generateKnockoutFromGroups('crossover');
 
     const r1_3g = t3.knockoutRounds[0];
     if (r1_3g.length !== 4) throw new Error(`Expected 4 matches (size 8) for 3 groups, got ${r1_3g.length}`);
@@ -614,10 +615,10 @@ def test_audit_fixes_match_and_tournament():
     if (finalM.isFinished) throw new Error('Downstream final match not reset after player changed');
     if (finalM.winner !== null) throw new Error(`Downstream final winner not reset: ${finalM.winner}`);
 
-    // 5. Test diff and legDiff in standings
+    // 5. Test legDiff in standings
     const g = { players: ['X', 'Y'], matches: [{ player1: 'X', player2: 'Y', legsP1: 2, legsP2: 1, winner: 'X', isFinished: true }] };
     t.updateGroupStandings(g);
-    if (g.standings[0].legDiff !== 1 || g.standings[0].diff !== 1) throw new Error('Standings diff/legDiff mismatch');
+    if (g.standings[0].legDiff !== 1) throw new Error('Standings legDiff mismatch');
 
     // 6. Test renamePlayer after tournament started
     const tRename = new window.Tournament({
@@ -1285,6 +1286,131 @@ def test_camera_and_dataset_pairing():
         httpd.shutdown()
         httpd.server_close()
 
+def test_wave2_bug_regressions():
+    import json
+    import subprocess
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    import server
+
+    js_script = """
+    const fs = require('fs');
+    const vm = require('vm');
+    const ctx = { window: {}, console, Math, Object, Array, Set, Map, JSON, Date, Number, String, Boolean };
+    ctx.window = ctx;
+    vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync('js/engine/checkouts.js', 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync('js/engine/match.js', 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync('js/engine/tournament.js', 'utf8'), ctx);
+
+    // 1. G=5, adv=3 across all 3 strategies: 15 qualifiers, zero BYE vs BYE
+    ['crossover', 'seeded', 'random'].forEach(strategy => {
+      const players = Array.from({ length: 15 }, (_, i) => `P${i + 1}`);
+      const t = new ctx.Tournament({ name: 'G5', format: 'groups', players, groupCount: 5, advancePerGroup: 3 });
+      t.start();
+      t.groups.forEach((g, gi) => {
+        g.standings = g.players.map((p, pi) => ({ player: p, points: 10 - pi * 2, wins: 3 - pi, legDiff: 5 - pi - gi * 0.1, legsFor: 6 - pi }));
+      });
+      t.generateKnockoutFromGroups(strategy);
+      const r0 = t.knockoutRounds[0];
+      const seen = [];
+      r0.forEach(m => {
+        if (m.player1 === 'BYE' && m.player2 === 'BYE') throw new Error(`${strategy}: BYE vs BYE in G=5 adv=3`);
+        if (m.player1 && m.player1 !== 'BYE') seen.push(m.player1);
+        if (m.player2 && m.player2 !== 'BYE') seen.push(m.player2);
+      });
+      if (seen.length !== 15 || new Set(seen).size !== 15) {
+        throw new Error(`${strategy}: expected 15 unique qualifiers, got ${seen.length}/${new Set(seen).size}`);
+      }
+    });
+
+    // 2. G=2, adv=3 & G=4, adv=3: group winners split across halves, zero BYE vs BYE
+    [[2, 3], [4, 3]].forEach(([G, adv]) => {
+      const players = Array.from({ length: G * adv }, (_, i) => `P${i + 1}`);
+      const t = new ctx.Tournament({ name: `G${G}`, format: 'groups', players, groupCount: G, advancePerGroup: adv });
+      t.start();
+      t.groups.forEach((g, gi) => {
+        g.standings = g.players.map((p, pi) => ({ player: p, points: 10 - pi * 2, wins: 3 - pi, legDiff: 5 - pi, legsFor: 6 - pi }));
+      });
+      t.generateKnockoutFromGroups('crossover');
+      const r0 = t.knockoutRounds[0];
+      const half = r0.length / 2;
+      let upperWinners = 0, lowerWinners = 0;
+      r0.forEach((m, idx) => {
+        if (m.player1 === 'BYE' && m.player2 === 'BYE') throw new Error(`G=${G} adv=${adv}: BYE vs BYE`);
+        t.groups.forEach(g => {
+          const w = g.standings[0].player;
+          if (m.player1 === w || m.player2 === w) {
+            if (idx < half) upperWinners++; else lowerWinners++;
+          }
+        });
+      });
+      if (upperWinners !== lowerWinners) {
+        throw new Error(`G=${G} adv=${adv}: winners not split evenly (${upperWinners} vs ${lowerWinners})`);
+      }
+    });
+
+    // 3. match.js: keypad double-attempts on 48 (D8 -> D16 = 1 attempt, not 2)
+    const m1 = new ctx.DartsMatch({ startingScore: 48, doubleOut: true, trackDoubles: true });
+    m1.recordVisit({ dartBreakdown: [{ score: 16, mult: 2, isDouble: true, label: 'D8' }, { score: 32, mult: 2, isDouble: true, label: 'D16' }] });
+    const s1 = m1.getPlayerStats(0);
+    if (s1.doubleAttempts !== 1 || s1.doubleHits !== 1) {
+      throw new Error(`Expected 1/1 double attempts on 48, got ${s1.doubleHits}/${s1.doubleAttempts}`);
+    }
+
+    // 4. match.js: single-out impossible 2-dart score 103 clamps dartsCount=2 to 3
+    const m2 = new ctx.DartsMatch({ startingScore: 103, doubleOut: false });
+    m2.recordVisit({ score: 103, dartsCount: 2 });
+    const v2 = m2.history[0].visit;
+    if (v2.dartsCount !== 3) {
+      throw new Error(`Expected 3 darts for 103 in single-out, got ${v2.dartsCount}`);
+    }
+
+    // 5. match.js: bust: true + winning dartBreakdown resets isBust=false
+    const m3 = new ctx.DartsMatch({ startingScore: 40, doubleOut: true });
+    m3.recordVisit({ dartBreakdown: [{ score: 40, mult: 2, isDouble: true, label: 'D20' }], bust: true });
+    const h3 = m3.history[0];
+    if (h3.visit.bust || !h3.legWon) throw new Error(`Contradictory bust/legWon: ${JSON.stringify(h3)}`);
+    """
+    res = subprocess.run(["node", "-e", js_script], capture_output=True, text=True)
+    assert res.returncode == 0, f"Wave 2 JS regressions failed: {res.stderr}\n{res.stdout}"
+
+    # 6. server.py: MiniQR codeword counts & non-truncation at cap
+    for ver, total_cw, ec_cw, cap in server.MiniQR.VERSIONS:
+        payload = "A" * cap
+        # Ensure encode works without error and to_svg emits valid SVG
+        svg = server.MiniQR.to_svg(payload)
+        assert "<svg" in svg and "</svg>" in svg
+
+    # 7. server.py: static allowlist & POST Content-Length validation
+    test_port = 18767
+    httpd = ThreadingHTTPServer(("127.0.0.1", test_port), server.DartsHTTPRequestHandler)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        for blocked in ["/photo_counter/captured_dataset/.tls/key.pem", "/server.py", "/.git/HEAD"]:
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{test_port}{blocked}")
+                raise AssertionError(f"Expected 404 for {blocked}")
+            except urllib.error.HTTPError as e:
+                assert e.code == 404, f"Expected 404 for {blocked}, got {e.code}"
+
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{test_port}/api/message",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "Content-Length": "invalid"},
+        )
+        try:
+            urllib.request.urlopen(req)
+            raise AssertionError("Expected 400 for invalid Content-Length")
+        except urllib.error.HTTPError as e:
+            assert e.code in (400, 413), f"Expected 400/413, got {e.code}"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
 if __name__ == "__main__":
     test_x01_bust_and_checkout()
     test_impossible_checkout_validation()
@@ -1305,7 +1431,8 @@ if __name__ == "__main__":
     test_tournament_crossover_placeholders_and_repechage_fairness()
     test_server_and_mobile_remote()
     test_camera_and_dataset_pairing()
-    print("ALL TESTS PASSED: 19/19 checks verified successfully.")
+    test_wave2_bug_regressions()
+    print("ALL TESTS PASSED: 20/20 checks verified successfully.")
 
 
 

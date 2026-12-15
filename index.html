@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Darts Counter & Tournament Organizer</title>
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/style.css?v=3">
 </head>
 <body>
 
@@ -24,6 +24,7 @@
         <button class="nav-btn active" id="nav-home">Home</button>
         <button class="nav-btn" id="nav-quick-match">Play Match</button>
         <button class="nav-btn" id="nav-tournament">Tournament</button>
+        <button class="nav-btn" id="nav-inspector">📷 Camera</button>
         <button class="nav-btn" id="nav-connect-phone">Connect Phone</button>
         <button class="nav-btn nav-tourney-stats" id="nav-tourney-stats" style="display: none;">Mid-Tournament Stats</button>
       </nav>
@@ -56,6 +57,14 @@
               <p>Connect your smartphone over Wi-Fi, Hotspot, or Bluetooth to enter scores directly from the oche with a touch keypad.</p>
             </div>
             <button class="btn btn-blue btn-lg" id="btn-home-connect-phone">📱 Show Phone QR</button>
+          </div>
+
+          <div class="welcome-card">
+            <div>
+              <h3>📷 Camera Inspector</h3>
+              <p>Inspect live camera feed, staged dart thumbnails, live scoreboard, and saved labeled visits on PC.</p>
+            </div>
+            <button class="btn btn-secondary btn-lg" id="btn-home-open-inspector">📷 Open Inspector</button>
           </div>
         </div>
       </section>
@@ -101,13 +110,6 @@
               <select id="setup-out-mode" class="form-control">
                 <option value="double" selected>Double Out</option>
                 <option value="single">Single Out</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label for="setup-starter">Who Starts Match</label>
-              <select id="setup-starter" class="form-control">
-                <option value="0" id="setup-starter-opt-0">Player 1</option>
-                <option value="1" id="setup-starter-opt-1">Player 2</option>
               </select>
             </div>
           </div>
@@ -245,13 +247,6 @@
 
             <!-- Darts at double prompt -->
             <div id="numeric-double-prompt" class="double-prompt-bar" style="display: none;">
-              <div class="double-prompt-label">🎯 Darts thrown at double this visit:</div>
-              <div class="double-prompt-buttons">
-                <button class="double-count-btn selected" data-count="0">0</button>
-                <button class="double-count-btn" data-count="1">1</button>
-                <button class="double-count-btn" data-count="2">2</button>
-                <button class="double-count-btn" data-count="3">3</button>
-              </div>
               <div style="font-size: 0.8rem; color: var(--text-muted); margin-left: 0.5rem;">
                 Darts in visit:
                 <select id="numeric-darts-count" class="form-control" style="display: inline-block; width: auto; padding: 0.2rem 0.5rem; font-size: 0.85rem;">
@@ -372,26 +367,6 @@
                   <span>🥉 Play 3rd Place Match (Bronze Medal)</span>
                 </label>
               </div>
-
-              <div id="tourney-repechage-options" style="display: none; padding-top: 0.75rem; border-top: 1px solid var(--border); margin-top: 0.5rem;">
-                <div class="form-row">
-                  <div class="form-group" style="margin-bottom: 0;">
-                    <label for="tourney-rep-from-round" style="font-size: 0.85rem;">Eligible Losers From</label>
-                    <select id="tourney-rep-from-round" class="form-control"></select>
-                  </div>
-                  <div class="form-group" style="margin-bottom: 0;">
-                    <label for="tourney-rep-to-round" style="font-size: 0.85rem;">Eligible Losers To</label>
-                    <select id="tourney-rep-to-round" class="form-control"></select>
-                  </div>
-                  <div class="form-group" style="margin-bottom: 0;">
-                    <label for="tourney-rep-reentry-round" style="font-size: 0.85rem;">Re-entry Round in Main Tree</label>
-                    <select id="tourney-rep-reentry-round" class="form-control"></select>
-                  </div>
-                </div>
-                <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.5rem;">
-                  Defeated players from selected rounds play in the repechage tree. Winners re-enter the main knockout tree at the chosen round!
-                </div>
-              </div>
             </div>
           </div>
 
@@ -483,6 +458,100 @@
             </span>
           </div>
           <div class="bracket-container" id="repechage-tree-view"></div>
+        </div>
+      </section>
+
+      <!-- VIEW: PC Camera Inspector (4th Tab & ?screen=inspector) -->
+      <section id="view-inspector" style="display: none;">
+        <div class="insp-shell">
+          <div class="insp-header-bar">
+            <div class="insp-header-left">
+              <h2 class="insp-title">📷 Camera Inspector</h2>
+              <span id="insp-stream-badge" class="cam-badge cam-badge-waiting">⏳ Waiting for stream...</span>
+              <span id="insp-visit-badge" class="insp-visit-pill">No Active Match</span>
+            </div>
+            <div class="insp-header-actions">
+              <button class="btn btn-secondary btn-sm" id="insp-btn-fit" title="Toggle Fit / Fill">⤢ Fill</button>
+              <button class="btn btn-secondary btn-sm" id="insp-btn-refresh-history">↻ Refresh</button>
+              <button class="btn btn-secondary btn-sm" id="insp-btn-reset-turn">🔄 Reset Turn</button>
+              <button class="btn btn-blue btn-sm" id="insp-btn-open-tab">↗ New Tab</button>
+            </div>
+          </div>
+
+          <div class="insp-grid">
+            <!-- Left: Full-height Live Camera Feed + Compact Staged Darts Bar -->
+            <div class="insp-col insp-col-left">
+              <div class="insp-panel insp-live-card">
+                <div class="insp-live-box">
+                  <img id="insp-live-img" class="insp-live-img" alt="Live Camera Feed">
+                  <div id="insp-live-placeholder" class="insp-live-placeholder">
+                    <span>📷 No live camera feed yet</span>
+                    <small>Open <code>?screen=camera</code> on your camera device</small>
+                  </div>
+                </div>
+              </div>
+
+              <div id="insp-camera-strip" class="insp-panel insp-staged-panel">
+                <div class="insp-panel-head">
+                  <span class="insp-panel-title">🎯 Current Visit Staged Darts</span>
+                  <span id="insp-staged-count" class="insp-meta-pill">0/3</span>
+                </div>
+                <div class="live-cam-slots">
+                  <div class="live-cam-slot insp-slot" id="insp-cam-slot-1">
+                    <span class="live-cam-label">Dart 1</span>
+                    <img id="insp-cam-img-1" class="live-cam-img" alt="Dart 1">
+                    <button class="cam-slot-del" id="insp-cam-del-1" title="Discard Dart 1">✕</button>
+                  </div>
+                  <div class="live-cam-slot insp-slot" id="insp-cam-slot-2">
+                    <span class="live-cam-label">Dart 2</span>
+                    <img id="insp-cam-img-2" class="live-cam-img" alt="Dart 2">
+                    <button class="cam-slot-del" id="insp-cam-del-2" title="Discard Dart 2">✕</button>
+                  </div>
+                  <div class="live-cam-slot insp-slot" id="insp-cam-slot-3">
+                    <span class="live-cam-label">Dart 3</span>
+                    <img id="insp-cam-img-3" class="live-cam-img" alt="Dart 3">
+                    <button class="cam-slot-del" id="insp-cam-del-3" title="Discard Dart 3">✕</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right: Compact Live Scoreboard + Full-height Saved Visits Feed -->
+            <div class="insp-col insp-col-right">
+              <div class="insp-panel insp-score-card">
+                <div class="insp-panel-head">
+                  <span class="insp-panel-title">🎯 Live Scoreboard</span>
+                  <span id="insp-match-status" class="insp-meta-pill">Waiting for match</span>
+                </div>
+                <div class="insp-score-grid">
+                  <div class="insp-player-box" id="insp-p1-box">
+                    <div class="insp-player-head">
+                      <span id="insp-p1-name">Player 1</span>
+                      <span class="insp-player-legs" id="insp-p1-legs">0 / 3</span>
+                    </div>
+                    <div class="insp-player-score" id="insp-p1-score">501</div>
+                  </div>
+                  <div class="insp-player-box" id="insp-p2-box">
+                    <div class="insp-player-head">
+                      <span id="insp-p2-name">Player 2</span>
+                      <span class="insp-player-legs" id="insp-p2-legs">0 / 3</span>
+                    </div>
+                    <div class="insp-player-score" id="insp-p2-score">501</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="insp-panel insp-history-card">
+                <div class="insp-panel-head">
+                  <span class="insp-panel-title">💾 Saved Visits &amp; Labels</span>
+                  <span id="insp-saved-count" class="insp-meta-pill">0 visits</span>
+                </div>
+                <div id="insp-saved-list" class="insp-saved-list">
+                  <div class="insp-empty-msg">No saved labeled visits yet.</div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
     </main>
@@ -1009,13 +1078,6 @@
               <option value="single">Single Out</option>
             </select>
           </div>
-          <div class="form-group">
-            <label for="tms-starter">Who Starts Match</label>
-            <select id="tms-starter" class="form-control">
-              <option value="0" id="tms-starter-opt-0">Player 1</option>
-              <option value="1" id="tms-starter-opt-1">Player 2</option>
-            </select>
-          </div>
         </div>
 
         <div class="form-group" style="margin-top: 0.5rem;">
@@ -1199,16 +1261,17 @@
   <script src="js/sync.js"></script>
 
   <!-- App Core -->
-  <script src="js/app.js"></script>
+  <script src="js/app.js?v=2"></script>
 
   <!-- UI Modules -->
-  <script src="js/ui/spectator.js"></script>
-  <script src="js/ui/scorer.js"></script>
+  <script src="js/ui/spectator.js?v=2"></script>
+  <script src="js/ui/scorer.js?v=2"></script>
   <script src="js/ui/keypad.js"></script>
   <script src="js/ui/tournament.js"></script>
   <script src="js/ui/modals.js"></script>
-  <script src="js/ui/remote.js"></script>
-  <script src="js/ui/camera.js"></script>
+  <script src="js/ui/remote.js?v=2"></script>
+  <script src="js/ui/camera.js?v=2"></script>
+  <script src="js/ui/inspector.js?v=3"></script>
 
   <!-- Bootstrap -->
   <script>

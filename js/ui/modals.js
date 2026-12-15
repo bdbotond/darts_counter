@@ -25,7 +25,11 @@ App.promptMatchStarter = function(config) {
   p2Btn.textContent = `🎯 ${config.player2} Starts`;
   rndBtn.textContent = "🎲 Coin Toss / Random";
 
+  let tossTimer = null;
+
   const choose = (idx) => {
+    clearTimeout(tossTimer);
+    tossTimer = null;
     config.startingPlayer = idx;
     modal.style.display = "none";
     App.startMatch(config);
@@ -37,7 +41,8 @@ App.promptMatchStarter = function(config) {
   rndBtn.onclick = () => {
     rndBtn.textContent = "Flipping coin...";
     rndBtn.disabled = true;
-    setTimeout(() => {
+    clearTimeout(tossTimer);
+    tossTimer = setTimeout(() => {
       rndBtn.disabled = false;
       rndBtn.textContent = "🎲 Coin Toss / Random";
       const picked = Math.random() < 0.5 ? 0 : 1;
@@ -47,6 +52,10 @@ App.promptMatchStarter = function(config) {
 
   if (closeBtn) {
     closeBtn.onclick = () => {
+      clearTimeout(tossTimer);
+      tossTimer = null;
+      rndBtn.disabled = false;
+      rndBtn.textContent = "🎲 Coin Toss / Random";
       modal.style.display = "none";
       App.currentTournamentMatch = null;
       const badge = document.getElementById("tournament-context-badge");
@@ -58,29 +67,8 @@ App.promptMatchStarter = function(config) {
 };
 
 App.launchTournamentFixture = function(matchId) {
-  let match = null;
   if (!App.activeTournament) return;
-  if (App.activeTournament.groups) {
-    for (const g of App.activeTournament.groups) {
-      match = g.matches.find(m => m.id === matchId);
-      if (match) break;
-    }
-  }
-  if (!match && App.activeTournament.knockoutRounds) {
-    for (const r of App.activeTournament.knockoutRounds) {
-      match = r.find(m => m.id === matchId);
-      if (match) break;
-    }
-  }
-  if (!match && App.activeTournament.repechageRounds) {
-    for (const r of App.activeTournament.repechageRounds) {
-      match = r.find(m => m.id === matchId);
-      if (match) break;
-    }
-  }
-  if (!match && App.activeTournament.bronzeMatch && App.activeTournament.bronzeMatch.id === matchId) {
-    match = App.activeTournament.bronzeMatch;
-  }
+  const match = App.activeTournament.findMatch(matchId);
   if (!match) return;
 
   App.pendingTournamentMatch = match;
@@ -105,12 +93,6 @@ App.launchTournamentFixture = function(matchId) {
   document.getElementById("tms-manual-p2-label").textContent = `${match.player2} Legs:`;
   document.getElementById("tms-opt-p1").textContent = match.player1;
   document.getElementById("tms-opt-p2").textContent = match.player2;
-  const starterOpt0 = document.getElementById("tms-starter-opt-0");
-  const starterOpt1 = document.getElementById("tms-starter-opt-1");
-  if (starterOpt0) starterOpt0.textContent = match.player1;
-  if (starterOpt1) starterOpt1.textContent = match.player2;
-  const starterSel = document.getElementById("tms-starter");
-  if (starterSel) starterSel.value = "0";
 
   document.getElementById("tms-manual-legs-p1").value = match.isFinished ? match.legsP1 : 0;
   document.getElementById("tms-manual-legs-p2").value = match.isFinished ? match.legsP2 : 0;
@@ -188,13 +170,12 @@ App.evaluateBullOff = function() {
     msg.textContent = "Throw for both players to determine result:";
     return;
   }
-  const esc = App.escapeHtml || (s => s);
   if (boThrows.p1 > boThrows.p2) {
-    msg.innerHTML = `🏆 <strong style="color:var(--accent-gold);">${esc(App.activeMatch.player1)}</strong> won the Bull-off!`;
+    msg.innerHTML = `🏆 <strong style="color:var(--accent-gold);">${App.escapeHtml(App.activeMatch.player1)}</strong> won the Bull-off!`;
     if (btnP1) btnP1.classList.add("btn-gold");
     if (btnMatchP1) btnMatchP1.classList.add("btn-gold");
   } else if (boThrows.p2 > boThrows.p1) {
-    msg.innerHTML = `🏆 <strong style="color:var(--accent-gold);">${esc(App.activeMatch.player2)}</strong> won the Bull-off!`;
+    msg.innerHTML = `🏆 <strong style="color:var(--accent-gold);">${App.escapeHtml(App.activeMatch.player2)}</strong> won the Bull-off!`;
     if (btnP2) btnP2.classList.add("btn-gold");
     if (btnMatchP2) btnMatchP2.classList.add("btn-gold");
   } else {
@@ -206,24 +187,11 @@ App.resolveBullOffWinner = function(winnerIndex, decideEntireMatch = false) {
   if (!App.activeMatch) return;
   document.getElementById("modal-bull-off").style.display = "none";
   App.activeMatch.resolveBullOff(winnerIndex, decideEntireMatch);
-
-  if (App.activeMatch.isFinished && App.currentTournamentMatch && App.activeTournament) {
-    App.activeTournament.recordMatchResult(App.currentTournamentMatch.id, {
-      winner: App.activeMatch.winner,
-      legsP1: App.activeMatch.legsP1,
-      legsP2: App.activeMatch.legsP2,
-      p1Stats: App.activeMatch.getPlayerStats(0),
-      p2Stats: App.activeMatch.getPlayerStats(1)
-    });
-    App.saveTournamentToStorage();
-  }
-
   App.renderScorer();
 };
 
 App.openMidTournamentStats = function() {
   if (!App.activeTournament) return;
-  const esc = App.escapeHtml || (s => s);
   const stats = App.activeTournament.getOverallPlayerStats();
   const tbody = document.getElementById("tbody-player-stats");
   tbody.innerHTML = "";
@@ -231,7 +199,7 @@ App.openMidTournamentStats = function() {
   stats.forEach(s => {
     const tr = document.createElement("tr");
     tr.innerHTML = `
-      <td><strong>${esc(s.player)}</strong></td>
+      <td><strong>${App.escapeHtml(s.player)}</strong></td>
       <td>${s.matchesPlayed}</td><td>${s.matchesWon}</td><td>${s.matchesLost}</td>
       <td>${s.winPct}%</td><td>${s.legsWon} - ${s.legsLost}</td>
       <td><strong>${s.threeDartAvg}</strong></td><td>${s.checkoutPct}%</td>
@@ -268,7 +236,6 @@ App.initModals = function() {
     const trackDoubles = document.getElementById("tms-track-doubles").checked;
     const bullOff = tmsBullToggle && tmsBullToggle.checked;
     const bullOffAfterRounds = bullOff ? (parseInt(document.getElementById("tms-bull-off-rounds").value, 10) || 15) : 0;
-    const startingPlayer = parseInt(document.getElementById("tms-starter").value, 10) || 0;
 
     document.getElementById("modal-tourney-match-setup").style.display = "none";
 
@@ -283,8 +250,7 @@ App.initModals = function() {
       legsToWin,
       doubleOut,
       trackDoubles,
-      bullOffAfterRounds,
-      startingPlayer
+      bullOffAfterRounds
     });
   });
 
@@ -335,25 +301,16 @@ App.initModals = function() {
     App.renderTournamentDashboard();
   });
 
-  document.querySelectorAll(".bo-p1-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".bo-p1-btn").forEach(b => b.classList.remove("selected", "btn-gold"));
-      btn.classList.add("selected", "btn-gold");
-      boThrows.p1 = parseInt(btn.dataset.val, 10);
-      const label = btn.dataset.val === "50" ? "Bullseye (50)" : (btn.dataset.val === "25" ? "Outer Bull (25)" : "Miss (0)");
-      document.getElementById("bo-p1-val").textContent = label;
-      App.evaluateBullOff();
-    });
-  });
-
-  document.querySelectorAll(".bo-p2-btn").forEach(btn => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".bo-p2-btn").forEach(b => b.classList.remove("selected", "btn-gold"));
-      btn.classList.add("selected", "btn-gold");
-      boThrows.p2 = parseInt(btn.dataset.val, 10);
-      const label = btn.dataset.val === "50" ? "Bullseye (50)" : (btn.dataset.val === "25" ? "Outer Bull (25)" : "Miss (0)");
-      document.getElementById("bo-p2-val").textContent = label;
-      App.evaluateBullOff();
+  ["p1", "p2"].forEach(player => {
+    document.querySelectorAll(`.bo-${player}-btn`).forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(`.bo-${player}-btn`).forEach(b => b.classList.remove("selected", "btn-gold"));
+        btn.classList.add("selected", "btn-gold");
+        boThrows[player] = parseInt(btn.dataset.val, 10);
+        const label = btn.dataset.val === "50" ? "Bullseye (50)" : (btn.dataset.val === "25" ? "Outer Bull (25)" : "Miss (0)");
+        document.getElementById(`bo-${player}-val`).textContent = label;
+        App.evaluateBullOff();
+      });
     });
   });
 
@@ -368,12 +325,7 @@ App.initModals = function() {
     btnBoExit.addEventListener("click", () => {
       if (confirm("Exit current match?")) {
         document.getElementById("modal-bull-off").style.display = "none";
-        if (App.currentTournamentMatch && App.activeTournament) {
-          App.renderTournamentDashboard();
-          App.showView("tourneyDash");
-        } else {
-          App.showView("home");
-        }
+        if (App.exitMatch) App.exitMatch(false);
       }
     });
   }
@@ -395,16 +347,15 @@ App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, is
   const inputEl = document.getElementById("modal-double-input");
   const dartsCountSel = document.getElementById("modal-double-darts-count");
   const btnGroup = document.getElementById("modal-double-btn-group");
-  const esc = App.escapeHtml || (s => s);
 
   if (isCheckout) {
-    contextEl.innerHTML = `🎯 <strong>${esc(player)}</strong> checked out <strong>${score}</strong>!`;
+    contextEl.innerHTML = `🎯 <strong>${App.escapeHtml(player)}</strong> checked out <strong>${score}</strong>!`;
     subtitleEl.textContent = "How many darts were thrown at doubles to finish?";
   } else if (isBust) {
-    contextEl.innerHTML = `⚠️ <strong>${esc(player)}</strong> busted from <strong>${currentScore}</strong>`;
+    contextEl.innerHTML = `⚠️ <strong>${App.escapeHtml(player)}</strong> busted from <strong>${currentScore}</strong>`;
     subtitleEl.textContent = "How many darts were thrown at doubles before busting?";
   } else {
-    contextEl.innerHTML = `🎯 <strong>${esc(player)}</strong> on <strong>${currentScore}</strong> (scored <strong>${score}</strong>)`;
+    contextEl.innerHTML = `🎯 <strong>${App.escapeHtml(player)}</strong> on <strong>${currentScore}</strong> (scored <strong>${score}</strong>)`;
     subtitleEl.textContent = "How many darts were thrown at doubles in this visit?";
   }
 
@@ -437,7 +388,12 @@ App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, is
     }
   });
 
+  let isClosed = false;
+  let keyTimer = null;
+
   const closeModal = () => {
+    isClosed = true;
+    clearTimeout(keyTimer);
     modal.style.display = "none";
     window.removeEventListener("keydown", keyHandler);
   };
@@ -459,18 +415,10 @@ App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, is
       if (numInput) numInput.focus();
       return;
     }
-    if (e.key === "0" && !isCheckout) {
+    if (/^[0-3]$/.test(e.key) && !(e.key === "0" && isCheckout)) {
+      if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;
       e.preventDefault();
-      confirmAction(0);
-    } else if (e.key === "1") {
-      e.preventDefault();
-      confirmAction(1);
-    } else if (e.key === "2") {
-      e.preventDefault();
-      confirmAction(2);
-    } else if (e.key === "3") {
-      e.preventDefault();
-      confirmAction(3);
+      confirmAction(+e.key);
     } else if (e.key === "Enter") {
       e.preventDefault();
       const val = parseInt(inputEl.value, 10);
@@ -479,7 +427,9 @@ App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, is
     }
   };
 
-  window.addEventListener("keydown", keyHandler);
+  keyTimer = setTimeout(() => {
+    if (!isClosed) window.addEventListener("keydown", keyHandler);
+  }, 0);
 
   btnGroup.querySelectorAll(".modal-dbl-count-btn").forEach(b => {
     b.onclick = () => {

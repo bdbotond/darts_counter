@@ -71,6 +71,15 @@ class SyncHub {
     this.startPollFallback();
   }
 
+  reconnect() {
+    if (this.eventSource && this.eventSource.readyState !== EventSource.CLOSED) return;
+    if (this.eventSource) {
+      this.eventSource.close();
+      this.eventSource = null;
+    }
+    this.initNetworkTransport();
+  }
+
   startPollFallback() {
     if (this._pollTimer) return;
     const poll = async () => {
@@ -81,7 +90,7 @@ class SyncHub {
         this.serverAvailable = true;
         const data = await res.json();
         if (data.gameState) {
-          const sig = JSON.stringify([data.gameState.id, data.gameState.activeVisitKey, data.gameState.historyLength, data.gameState.isFinished, data.gameState.active]);
+          const sig = JSON.stringify([data.gameState.id, data.gameState.activeVisitKey, data.gameState.historyLength, data.gameState.currentTurn, data.gameState.startingPlayer, data.gameState.isFinished, data.gameState.active]);
           if (sig !== this._lastPolledGameSig) {
             this._lastPolledGameSig = sig;
             this.handleIncoming({ type: "GAME_STATE", payload: data.gameState }, "poll");
@@ -116,6 +125,9 @@ class SyncHub {
         if (this._pendingRequest) {
           this._pendingRequest = false;
           this.request();
+        }
+        if (this.isHost && this.latest) {
+          this.broadcast(this.latest);
         }
       };
       es.onerror = () => {
@@ -175,50 +187,35 @@ class SyncHub {
     } catch (e) {}
   }
 
-  broadcast(state) {
-    this.latest = state;
-    const msgId = `st_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+  _send(type, payload, prefix) {
+    const msgId = `${prefix}_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
     this.seenMsgIds.add(msgId);
-    const msg = { id: msgId, type: "GAME_STATE", payload: state };
-
+    const msg = payload !== undefined ? { id: msgId, type, payload } : { id: msgId, type };
     if (this.bc) {
       try { this.bc.postMessage(msg); } catch (e) {}
     }
-    this._postToNetwork(msg);
-  }
-
-  sendAction(action) {
-    const msgId = `ac_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
-    this.seenMsgIds.add(msgId);
-    const msg = { id: msgId, type: "REMOTE_ACTION", payload: action };
-
-    if (this.bc) {
-      try { this.bc.postMessage(msg); } catch (e) {}
-    }
-    this._postToNetwork(msg);
-  }
-
-  sendCamera(payload) {
-    const msgId = `cs_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
-    this.seenMsgIds.add(msgId);
-    const msg = { id: msgId, type: "CAMERA_STATE", payload };
-    if (this.bc) {
-      try { this.bc.postMessage(msg); } catch (e) {}
-    }
-    this._postToNetwork(msg);
-  }
-
-  request() {
-    const msgId = `rq_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
-    const msg = { id: msgId, type: "REQUEST_STATE" };
-    if (this.bc) {
-      try { this.bc.postMessage(msg); } catch (e) {}
-    }
-    if (!this.serverAvailable) {
+    if (type === "REQUEST_STATE" && !this.serverAvailable) {
       this._pendingRequest = true;
     } else {
       this._postToNetwork(msg);
     }
+  }
+
+  broadcast(state) {
+    this.latest = state;
+    this._send("GAME_STATE", state, "st");
+  }
+
+  sendAction(action) {
+    this._send("REMOTE_ACTION", action, "ac");
+  }
+
+  sendCamera(payload) {
+    this._send("CAMERA_STATE", payload, "cs");
+  }
+
+  request() {
+    this._send("REQUEST_STATE", undefined, "rq");
   }
 
   onState(fn) {
