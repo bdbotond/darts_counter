@@ -1083,6 +1083,21 @@ def test_camera_and_dataset_pairing():
         st_data = json.loads(st_req.read().decode())
         assert st_data.get("capturedDarts") == 2
 
+        cap3 = {
+            "visitKey": "test_m_L1_V1",
+            "matchId": "test_m",
+            "legIndex": 1,
+            "visitNumber": 1,
+            "dartIndex": 3,
+            "timestamp": "20261103_120003",
+            "imageBase64": b64_img
+        }
+        urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{test_port}/api/capture",
+            data=json.dumps(cap3).encode(),
+            headers={"Content-Type": "application/json"}
+        ))
+
         # Test POST /api/dataset/commit_visit
         commit_payload = {
             "visitKey": "test_m_L1_V1",
@@ -1106,10 +1121,11 @@ def test_camera_and_dataset_pairing():
         res_commit = urllib.request.urlopen(req_commit)
         data_commit = json.loads(res_commit.read().decode())
         assert data_commit.get("status") == "ok"
-        assert data_commit.get("savedCount") == 2
+        assert data_commit.get("savedCount") == 3
         files = data_commit.get("files", [])
         assert any("_d1_T20_tot100.jpg" in f for f in files)
         assert any("_d2_20_tot100.jpg" in f for f in files)
+        assert any("_d3_D10_tot100.jpg" in f for f in files)
 
         # Verify files on disk and labels
         for f in files:
@@ -1144,7 +1160,7 @@ def test_camera_and_dataset_pairing():
             assert not os.path.exists(fpath), f"Undone file {fpath} should be removed"
 
         # Image bytes restored to staged for re-labeling
-        assert server.dataset_mgr.get_staged_count("test_m_L1_V1") == 2
+        assert server.dataset_mgr.get_staged_count("test_m_L1_V1") == 3
 
         # Clean up staging
         server.dataset_mgr.reset_visit("test_m_L1_V1")

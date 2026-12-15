@@ -3,8 +3,6 @@
 A fast, lightweight, dependency-free web-based darts match counter and tournament management app.
 Works anywhere: locally, offline, and hosted directly via **GitHub Pages**.
 
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/bdbotond)
-
 ## Features
 - **All-in-one Single File**: Entire application runs self-contained from [`index.html`](index.html).
 - **Mobile Remote Scorer**: Connect your phone via Wi-Fi, Mobile Hotspot, or Bluetooth PAN (`index.html?screen=remote`). Features a touch-optimized numpad, 3-dart keypad, double tracking, undo, and QR code pairing.

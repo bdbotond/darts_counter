@@ -176,10 +176,12 @@ App.initRemote = function() {
   function renderRemoteState(state) {
     currentState = state;
     if (!state || !state.id || state.active === false) {
+      App.currentVisitKey = "";
       if (elWaiting) elWaiting.style.display = "flex";
       if (elContent) elContent.style.display = "none";
       return;
     }
+    App.currentVisitKey = state.activeVisitKey || `${state.id}_L${state.currentLegIndex || 1}_V${state.currentVisitNumber || 1}`;
 
     if (elWaiting) elWaiting.style.display = "none";
     if (elContent) elContent.style.display = "flex";
@@ -217,7 +219,7 @@ App.initRemote = function() {
         elDoublePrompt.style.display = "flex";
         const showDblBtns = Boolean(canFinish && state.doubleOut && state.trackDoubles);
         const lbl = elDoublePrompt.querySelector(".rem-dbl-label");
-        const btns = elDoublePrompt.querySelector(".rem-dbl-btns");
+        const btns = elDoublePrompt.querySelector(".rem-dbl-buttons");
         if (lbl) lbl.style.display = showDblBtns ? "" : "none";
         if (btns) btns.style.display = showDblBtns ? "flex" : "none";
       } else {

@@ -442,6 +442,17 @@ class DartsMatch {
         return null;
       }
 
+      getRecentVisits(pIdx, limit = 8) {
+        if (!this.currentLeg || !this.currentLeg.visits[pIdx]) return [];
+        return this.currentLeg.visits[pIdx].slice(-limit).map(v => ({
+          score: v.score,
+          enteredScore: v.enteredScore,
+          left: v.scoreLeft,
+          bust: Boolean(v.bust),
+          darts: v.dartsCount
+        }));
+      }
+
       getStatePayload() {
         return {
           id: this.id,
@@ -475,7 +486,9 @@ class DartsMatch {
           historyLength: this.history.length,
           lastVisit: this.history.length > 0 ? this.history[this.history.length - 1].visit : null,
           p1LastVisit: this.getLastPlayerVisit(0),
-          p2LastVisit: this.getLastPlayerVisit(1)
+          p2LastVisit: this.getLastPlayerVisit(1),
+          p1Visits: this.getRecentVisits(0),
+          p2Visits: this.getRecentVisits(1)
         };
       }
     }

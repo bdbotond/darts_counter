@@ -19,7 +19,7 @@ import socket
 import queue
 import threading
 from datetime import datetime
-from urllib.parse import urlparse, parse_qs, unquote
+from urllib.parse import urlparse, parse_qs, unquote, quote
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
@@ -103,6 +103,8 @@ class DatasetManager:
                         self.staged[vk][dart_idx] = {
                             "image_bytes": img_bytes,
                             "timestamp": meta.get("timestamp"),
+                            "captured_at": meta.get("captured_at") or mtime,
+                            "version": str(int((meta.get("captured_at") or mtime) * 1000)),
                             "match_id": meta.get("match_id"),
                             "leg_index": meta.get("leg_index", 1),
                             "visit_number": meta.get("visit_number", 1)
@@ -117,30 +119,63 @@ class DatasetManager:
         except (ValueError, TypeError):
             return default
 
-    def stage_capture(self, visit_key, match_id, leg_index, visit_number, dart_index, image_bytes, timestamp=None):
+    @staticmethod
+    def _align_dart(dart_breakdown, k, p_count):
+        b_count = len(dart_breakdown)
+        hit_indices = [
+            i for i, item in enumerate(dart_breakdown)
+            if isinstance(item, dict) and item.get("score", 0) > 0 and str(item.get("label", "")).lower() != "miss"
+        ]
+        h_count = len(hit_indices)
+        if p_count == b_count:
+            return k + 1, dart_breakdown[k], None
+        if p_count == h_count and p_count < b_count:
+            b_idx = hit_indices[k]
+            return b_idx + 1, dart_breakdown[b_idx], None
+        if p_count > b_count:
+            if k < b_count:
+                return k + 1, dart_breakdown[k], None
+            return k + 1, None, f"d{k + 1}_unmatched"
+        return k + 1, None, f"d{k + 1}_ambiguous"
+
+    def stage_capture(self, visit_key, match_id, leg_index, visit_number, dart_index, image_bytes, timestamp=None, captured_at_ms=None):
         with self.lock:
             ts = timestamp or datetime.now().strftime("%Y%m%d_%H%M%S")
             dart_idx = self._safe_int(dart_index, 1)
             if visit_key in self.committed_info:
                 info = self.committed_info[visit_key]
-                eff_darts = max(info.get("dartsCount", 3), dart_idx)
-                info["dartsCount"] = eff_darts
+                eff_darts = info.get("dartsCount", 3)
                 existing = self.commit_history.get(visit_key, [])
                 tag = f"_d{dart_idx}_"
                 if any(tag in fn for fn in existing):
                     return len(existing)
 
+                bd = info.get("dartBreakdown")
+                used = info.setdefault("usedIndices", set())
+                item = None
+                override = None
+                if isinstance(bd, list) and len(bd) > 0:
+                    # Fit into breakdown only if slot is unused and within breakdown bounds
+                    if 1 <= dart_idx <= len(bd) and dart_idx not in used and not info.get("alignedUnseenMiss"):
+                        item = bd[dart_idx - 1]
+                    else:
+                        override = f"d{dart_idx}_unmatched"
+                used.add(dart_idx)
                 files = self._write_dart_file(
                     ts, info.get("matchId") or match_id, info.get("legIndex", 1), info.get("visitNumber", 1),
                     info.get("player", ""), dart_idx, eff_darts, image_bytes,
                     info.get("score", 0), info.get("enteredScore", 0),
                     info.get("doubleAttempts", 0), info.get("doubleHit", 0),
                     info.get("bust", False), info.get("legWon", False), info.get("matchWon", False),
-                    info.get("dartBreakdown")
+                    dart_item=item, label_override=override
                 )
                 self.commit_history.setdefault(visit_key, []).extend(files)
                 return len(self.commit_history[visit_key])
 
+            try:
+                captured_at = float(captured_at_ms) / 1000.0 if captured_at_ms is not None else time.time()
+            except (ValueError, TypeError):
+                captured_at = time.time()
             img_path, meta_path = self._pending_paths(visit_key, dart_idx)
             try:
                 with open(img_path, "wb") as f:
@@ -152,7 +187,8 @@ class DatasetManager:
                         "leg_index": leg_index,
                         "visit_number": visit_number,
                         "dart_index": dart_idx,
-                        "timestamp": ts
+                        "timestamp": ts,
+                        "captured_at": captured_at
                     }, f)
             except Exception:
                 pass
@@ -162,6 +198,8 @@ class DatasetManager:
             self.staged[visit_key][dart_idx] = {
                 "image_bytes": image_bytes,
                 "timestamp": ts,
+                "captured_at": captured_at,
+                "version": str(int(captured_at * 1000)),
                 "match_id": match_id,
                 "leg_index": leg_index,
                 "visit_number": visit_number
@@ -182,24 +220,21 @@ class DatasetManager:
                 return len(self.staged[visit_key])
             return 0
 
-    def _write_dart_file(self, ts, match_id, leg, visit, player, dart_idx, darts_thrown, image_bytes, total_score, entered_score, double_attempts, double_hit, is_bust, leg_won, match_won, dart_breakdown):
+    def _write_dart_file(self, ts, match_id, leg, visit, player, dart_idx, darts_thrown, image_bytes, total_score, entered_score, double_attempts, double_hit, is_bust, leg_won, match_won, dart_item=None, label_override=None):
         clean_match = re.sub(r"[^a-zA-Z0-9_-]", "", str(match_id or "match"))
         d_label = f"d{dart_idx}"
         d_score = ""
         d_mult = ""
         dart_caused_bust = bool(is_bust) and (dart_idx == darts_thrown)
 
-        if dart_breakdown and isinstance(dart_breakdown, list):
-            if len(dart_breakdown) >= dart_idx:
-                item = dart_breakdown[dart_idx - 1]
-                if isinstance(item, dict):
-                    d_label = str(item.get("label", item.get("score", f"d{dart_idx}")))
-                    d_score = item.get("score", 0)
-                    d_mult = item.get("multiplier", 1)
-            else:
-                d_label = f"d{dart_idx}_unmatched"
-                d_score = ""
-                d_mult = 0
+        if label_override:
+            d_label = label_override
+            d_score = ""
+            d_mult = 0
+        elif isinstance(dart_item, dict):
+            d_label = str(dart_item.get("label", dart_item.get("score", f"d{dart_idx}")))
+            d_score = dart_item.get("score", 0)
+            d_mult = dart_item.get("multiplier", 1)
         elif is_bust:
             if dart_caused_bust:
                 d_label = f"d{dart_idx}_over{entered_score}" if entered_score > 0 else f"d{dart_idx}_BUST"
@@ -266,7 +301,8 @@ class DatasetManager:
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
             staged_darts = self.staged.pop(visit_key, {})
             max_staged = max(staged_darts.keys()) if staged_darts else 0
-            if dart_breakdown and isinstance(dart_breakdown, list) and len(dart_breakdown) > 0:
+            has_breakdown = isinstance(dart_breakdown, list) and len(dart_breakdown) > 0
+            if has_breakdown:
                 effective_darts = min(max(len(dart_breakdown), max_staged, 1), 3)
             else:
                 effective_darts = min(max(self._safe_int(darts_count, 3), max_staged, 1), 3)
@@ -284,22 +320,44 @@ class DatasetManager:
                 "bust": bool(bust), "legWon": bool(leg_won), "matchWon": bool(match_won),
                 "dartBreakdown": dart_breakdown
             }
+
+            # Order sparse slots chronologically by capture time (fallback to slot index)
+            ordered = sorted(
+                staged_darts.items(),
+                key=lambda kv: (kv[1].get("captured_at") or 0.0, kv[0])
+            )
+            p_count = len(ordered)
+            used_indices = set()
+            aligned_unseen_miss = False
+
             saved_files = []
-            for dart_idx in sorted(staged_darts.keys()):
-                d = staged_darts[dart_idx]
+            for k, (slot_idx, d) in enumerate(ordered):
+                dart_item = None
+                label_override = None
+                if has_breakdown:
+                    out_idx, dart_item, label_override = self._align_dart(dart_breakdown, k, p_count)
+                    if out_idx != k + 1:
+                        aligned_unseen_miss = True
+                else:
+                    out_idx = slot_idx
+                used_indices.add(out_idx)
+
                 files = self._write_dart_file(
                     d.get("timestamp") or ts, match_id, leg_val, visit_val,
-                    player, dart_idx, effective_darts, d["image_bytes"],
-                    score_val, raw_entered, dbl_att, dbl_hit, bust, leg_won, match_won, dart_breakdown
+                    player, out_idx, effective_darts, d["image_bytes"],
+                    score_val, raw_entered, dbl_att, dbl_hit, bust, leg_won, match_won,
+                    dart_item=dart_item, label_override=label_override
                 )
                 saved_files.extend(files)
-                img_p, meta_p = self._pending_paths(visit_key, dart_idx)
+                img_p, meta_p = self._pending_paths(visit_key, slot_idx)
                 try:
                     if os.path.exists(img_p): os.remove(img_p)
                     if os.path.exists(meta_p): os.remove(meta_p)
                 except Exception:
                     pass
 
+            self.committed_info[visit_key]["usedIndices"] = used_indices
+            self.committed_info[visit_key]["alignedUnseenMiss"] = aligned_unseen_miss
             self.commit_history[visit_key] = saved_files
             return saved_files
 
@@ -325,7 +383,14 @@ class DatasetManager:
                             img_bytes = f.read()
                         m = re.search(r"_d([123])_", fname)
                         idx = int(m.group(1)) if m else (len(restored) + 1)
-                        restored[idx] = {"image_bytes": img_bytes, "timestamp": "", "meta": {}}
+                        now_ts = time.time()
+                        restored[idx] = {
+                            "image_bytes": img_bytes,
+                            "timestamp": "",
+                            "captured_at": now_ts + idx * 0.001,
+                            "version": str(int(now_ts * 1000)),
+                            "meta": {}
+                        }
                         os.remove(fpath)
                     except Exception:
                         pass
@@ -396,12 +461,18 @@ class DatasetManager:
         with self.lock:
             thumbs = [None, None, None]
             if visit_key in self.staged:
+                vk_enc = quote(str(visit_key), safe="")
                 for idx in (1, 2, 3):
                     d = self.staged[visit_key].get(idx)
                     if d and d.get("image_bytes"):
-                        b64 = base64.b64encode(d["image_bytes"]).decode("ascii")
-                        thumbs[idx - 1] = f"data:image/jpeg;base64,{b64}"
+                        ver = d.get("version") or d.get("timestamp") or "1"
+                        thumbs[idx - 1] = f"/api/camera/thumb?visitKey={vk_enc}&dart={idx}&v={ver}"
             return thumbs
+
+    def get_staged_image(self, visit_key, dart_idx):
+        with self.lock:
+            d = self.staged.get(visit_key, {}).get(self._safe_int(dart_idx, 1))
+            return d.get("image_bytes") if d else None
 
     def reset_visit(self, visit_key=None):
         with self.lock:
@@ -430,7 +501,16 @@ def ensure_tls_cert(tls_dir, ips):
     cert_path = os.path.join(tls_dir, "cert.pem")
     key_path = os.path.join(tls_dir, "key.pem")
     if os.path.exists(cert_path) and os.path.exists(key_path):
-        return cert_path, key_path
+        try:
+            import ipaddress
+            from cryptography import x509
+            with open(cert_path, "rb") as f:
+                existing = x509.load_pem_x509_certificate(f.read())
+            san_ips = {str(ip) for ip in existing.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(x509.IPAddress)}
+            if all(ip in san_ips for ip in ips):
+                return cert_path, key_path
+        except Exception:
+            return cert_path, key_path
 
     try:
         import datetime
@@ -502,7 +582,11 @@ class EventHub:
             if message.get("type") == "GAME_STATE":
                 self.latest_state = message.get("payload")
             elif message.get("type") == "CAMERA_STATE":
-                self.latest_camera_state = message.get("payload")
+                p = message.get("payload") or {}
+                if p.get("committed") or p.get("reset"):
+                    self.latest_camera_state = None
+                elif not p.get("visitEndedEarly"):
+                    self.latest_camera_state = p
             dead = []
             for q in list(self.listeners):
                 try:
@@ -882,6 +966,11 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type, *")
         self.send_header("Access-Control-Allow-Private-Network", "true")
 
+    def end_headers(self):
+        if self.path.split("?")[0].endswith((".js", ".css", ".html", "/")):
+            self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
     def do_GET(self):
         parsed = urlparse(self.path)
 
@@ -907,6 +996,41 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
             self.send_cors_headers()
             self.end_headers()
             self.wfile.write(body)
+            return
+
+        if parsed.path == "/api/state":
+            with hub.lock:
+                payload = {
+                    "gameState": hub.latest_state,
+                    "cameraState": hub.latest_camera_state
+                }
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_cors_headers()
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if parsed.path == "/api/camera/thumb":
+            query = parse_qs(parsed.query)
+            vk = query.get("visitKey", [""])[0]
+            dart_idx = query.get("dart", ["1"])[0]
+            img_bytes = dataset_mgr.get_staged_image(vk, dart_idx)
+            if not img_bytes:
+                self.send_response(404)
+                self.send_cors_headers()
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(img_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_cors_headers()
+            self.end_headers()
+            self.wfile.write(img_bytes)
             return
 
         if parsed.path == "/api/camera/state":
@@ -1021,7 +1145,8 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                     visit_number=data.get("visitNumber", 1),
                     dart_index=d_idx,
                     image_bytes=img_bytes,
-                    timestamp=data.get("timestamp")
+                    timestamp=data.get("timestamp"),
+                    captured_at_ms=data.get("capturedAtMs")
                 )
                 hub.broadcast({
                     "type": "CAMERA_STATE",
@@ -1067,7 +1192,8 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                             visit_number=data.get("visitNumber", 1),
                             dart_index=int(item.get("dartIndex", 1)),
                             image_bytes=base64.b64decode(img_s),
-                            timestamp=item.get("timestamp")
+                            timestamp=item.get("timestamp"),
+                            captured_at_ms=item.get("capturedAtMs")
                         )
                 saved = dataset_mgr.commit_visit(
                     visit_key=vk,
@@ -1217,21 +1343,32 @@ def run_server():
     primary_ip = ips[0]
     remote_url = f"http://{primary_ip}:{PORT}/?screen=remote"
 
-    # Start HTTPS companion server for mobile camera access
-    global https_running
+    # Start HTTPS companion server for mobile camera access (fall back to next free port if PORT+1 is busy)
+    global https_running, HTTPS_PORT
     cert_path, key_path = ensure_tls_cert(dataset_mgr.tls_dir, ips)
     https_server = None
     if cert_path and key_path:
-        try:
-            https_address = ("0.0.0.0", HTTPS_PORT)
-            https_server = ThreadingHTTPServer(https_address, DartsHTTPRequestHandler)
-            ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            ssl_ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
-            https_server.socket = ssl_ctx.wrap_socket(https_server.socket, server_side=True)
-            https_running = True
-            threading.Thread(target=https_server.serve_forever, daemon=True).start()
-        except Exception as e:
-            print(f"Notice: HTTPS companion server on port {HTTPS_PORT} not started ({e})")
+        last_err = None
+        for cand_port in range(PORT + 1, PORT + 11):
+            try:
+                https_address = ("0.0.0.0", cand_port)
+                https_server = ThreadingHTTPServer(https_address, DartsHTTPRequestHandler)
+                ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ssl_ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
+                https_server.socket = ssl_ctx.wrap_socket(https_server.socket, server_side=True)
+                HTTPS_PORT = cand_port
+                https_running = True
+                threading.Thread(target=https_server.serve_forever, daemon=True).start()
+                break
+            except OSError as e:
+                last_err = e
+                https_server = None
+            except Exception as e:
+                last_err = e
+                https_server = None
+                break
+        if not https_running and last_err:
+            print(f"Notice: HTTPS companion server not started ({last_err})")
 
     camera_url = f"https://{primary_ip}:{HTTPS_PORT}/?screen=camera" if https_running else f"http://{primary_ip}:{PORT}/?screen=camera"
 

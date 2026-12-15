@@ -10,7 +10,7 @@
 
   <!-- ==================== MAIN APP WRAPPER ==================== -->
   <div id="main-app-container">
-    <!-- Header with Logo & Buy Me a Coffee -->
+    <!-- Slim Unified Header + Navigation -->
     <header class="app-header">
       <div class="brand">
         <svg id="header-logo-fallback" class="logo-fallback" viewBox="0 0 24 24">
@@ -18,21 +18,16 @@
           <circle cx="12" cy="12" r="6" stroke="currentColor" stroke-width="2" fill="none"/>
           <circle cx="12" cy="12" r="2" fill="currentColor"/>
         </svg>
-        <h1 class="app-title">Darts Counter & Tournament</h1>
+        <h1 class="app-title">Darts Counter</h1>
       </div>
-      <div class="header-right">
-        <a href="https://buymeacoffee.com/bdbotond" target="_blank" rel="noopener noreferrer" class="bmac-link" title="Support creator on Buy Me a Coffee">☕ Buy Me a Coffee</a>
-      </div>
+      <nav class="nav-bar">
+        <button class="nav-btn active" id="nav-home">Home</button>
+        <button class="nav-btn" id="nav-quick-match">Play Match</button>
+        <button class="nav-btn" id="nav-tournament">Tournament</button>
+        <button class="nav-btn" id="nav-connect-phone">Connect Phone</button>
+        <button class="nav-btn nav-tourney-stats" id="nav-tourney-stats" style="display: none;">Mid-Tournament Stats</button>
+      </nav>
     </header>
-
-    <!-- Navigation Bar -->
-    <nav class="nav-bar">
-      <button class="nav-btn active" id="nav-home">Home</button>
-      <button class="nav-btn" id="nav-quick-match">Play Match</button>
-      <button class="nav-btn" id="nav-tournament">Tournament Organizer</button>
-      <button class="nav-btn" id="nav-connect-phone">📱 Connect Phone</button>
-      <button class="nav-btn" id="nav-tourney-stats" style="display: none; margin-left: auto;">📊 Mid-Tournament Stats</button>
-    </nav>
 
     <!-- Main Container -->
     <main class="container">
@@ -159,31 +154,39 @@
         </div>
 
         <div class="scoreboard-grid">
+          <div class="hist-col hist-left" id="scorer-p1-hist" aria-label="Player 1 recent throws"></div>
+
           <!-- Player 1 -->
           <div class="player-box" id="scorer-p1-box">
-            <div class="player-name" id="scorer-p1-name">Player 1</div>
-            <div class="player-legs">Legs: <span id="scorer-p1-legs">0</span> / <span id="scorer-legs-target-p1">3</span></div>
+            <div class="player-head">
+              <div class="player-name" id="scorer-p1-name">Player 1</div>
+              <div class="player-legs">Legs <span id="scorer-p1-legs">0</span>/<span id="scorer-legs-target-p1">3</span></div>
+            </div>
             <div class="score-display" id="scorer-p1-score">501</div>
             <div class="checkout-box" id="scorer-p1-checkout"></div>
             <div class="player-stats-mini">
-              <div>Avg: <strong id="scorer-p1-avg">0.00</strong></div>
-              <div>Darts: <strong id="scorer-p1-darts">0</strong></div>
-              <div>Dbl: <strong id="scorer-p1-dbl">0%</strong></div>
+              <div>Avg <strong id="scorer-p1-avg">0.00</strong></div>
+              <div>Darts <strong id="scorer-p1-darts">0</strong></div>
+              <div>Dbl <strong id="scorer-p1-dbl">0%</strong></div>
             </div>
           </div>
 
           <!-- Player 2 -->
           <div class="player-box" id="scorer-p2-box">
-            <div class="player-name" id="scorer-p2-name">Player 2</div>
-            <div class="player-legs">Legs: <span id="scorer-p2-legs">0</span> / <span id="scorer-legs-target-p2">3</span></div>
+            <div class="player-head">
+              <div class="player-name" id="scorer-p2-name">Player 2</div>
+              <div class="player-legs">Legs <span id="scorer-p2-legs">0</span>/<span id="scorer-legs-target-p2">3</span></div>
+            </div>
             <div class="score-display" id="scorer-p2-score">501</div>
             <div class="checkout-box" id="scorer-p2-checkout"></div>
             <div class="player-stats-mini">
-              <div>Avg: <strong id="scorer-p2-avg">0.00</strong></div>
-              <div>Darts: <strong id="scorer-p2-darts">0</strong></div>
-              <div>Dbl: <strong id="scorer-p2-dbl">0%</strong></div>
+              <div>Avg <strong id="scorer-p2-avg">0.00</strong></div>
+              <div>Darts <strong id="scorer-p2-darts">0</strong></div>
+              <div>Dbl <strong id="scorer-p2-dbl">0%</strong></div>
             </div>
           </div>
+
+          <div class="hist-col hist-right" id="scorer-p2-hist" aria-label="Player 2 recent throws"></div>
         </div>
 
         <!-- Captured Dart Photos Strip (Scorer) -->
@@ -293,9 +296,8 @@
           </div>
 
           <!-- Bottom Controls -->
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 1rem; border-top: 1px solid var(--border); padding-top: 0.75rem;">
+          <div class="scorer-bottom-bar">
             <button class="btn btn-secondary btn-sm" id="btn-undo-turn">↩ Undo Last Visit</button>
-            <div class="visits-stream" id="scorer-visits-log"></div>
           </div>
         </div>
       </section>
@@ -488,22 +490,7 @@
 
   <!-- ==================== SPECTATOR SECOND SCREEN ==================== -->
   <div id="spectator-screen">
-    <header class="display-header">
-      <div class="brand">
-        <svg class="logo-fallback" viewBox="0 0 24 24">
-          <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="2" fill="none"/>
-          <circle cx="12" cy="12" r="6" stroke="currentColor" stroke-width="2" fill="none"/>
-          <circle cx="12" cy="12" r="2" fill="currentColor"/>
-        </svg>
-        <h1 class="app-title" style="font-size: 1.8rem;">Darts Scoreboard Live</h1>
-      </div>
-      <div class="header-right" style="display: flex; gap: 0.75rem; align-items: center;">
-        <button class="btn btn-secondary btn-sm" id="btn-toggle-bust-anim" title="Toggle Bowling Bust Animation">🎬 Animation: ON</button>
-        <a href="https://buymeacoffee.com/bdbotond" target="_blank" rel="noopener noreferrer" class="bmac-link">☕ Buy Me a Coffee</a>
-      </div>
-    </header>
-
-    <div id="waiting-screen" style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 70vh; color: var(--text-muted); font-size: 1.5rem; gap: 1rem;">
+    <div id="waiting-screen" class="sp-waiting">
       <svg class="logo-fallback" viewBox="0 0 24 24" style="width: 64px; height: 64px; stroke: var(--text-muted); fill: none; stroke-width: 2;">
         <circle cx="12" cy="12" r="10"/>
         <circle cx="12" cy="12" r="6"/>
@@ -518,29 +505,41 @@
     </div>
 
     <main id="spectator-scoreboard-main" class="display-main" style="display: none;">
+      <div class="hist-col hist-left" id="sp-p1-hist" aria-label="Player 1 recent throws"></div>
+
       <!-- P1 Box -->
       <div id="sp-p1-box" class="display-player-box">
-        <div id="sp-p1-name" class="display-name">Player 1</div>
-        <div class="display-legs-badge">Legs: <span id="sp-p1-legs">0</span></div>
-        <div id="sp-p1-score" class="display-score">501</div>
-        <div id="sp-p1-checkout" class="display-checkout"></div>
+        <div class="display-player-head">
+          <div id="sp-p1-name" class="display-name">Player 1</div>
+          <div class="display-legs-badge"><span id="sp-p1-legs">0</span></div>
+        </div>
+        <div class="display-score-wrap">
+          <div id="sp-p1-score" class="display-score">501</div>
+          <div id="sp-p1-checkout" class="display-checkout"></div>
+        </div>
         <div class="display-stats-row">
-          <div>3-Dart Avg: <strong id="sp-p1-avg">0.00</strong></div>
-          <div>Last: <strong id="sp-p1-last">-</strong></div>
+          <div>3-Dart Avg <strong id="sp-p1-avg">0.00</strong></div>
+          <div>Last <strong id="sp-p1-last">-</strong></div>
         </div>
       </div>
 
       <!-- P2 Box -->
       <div id="sp-p2-box" class="display-player-box">
-        <div id="sp-p2-name" class="display-name">Player 2</div>
-        <div class="display-legs-badge">Legs: <span id="sp-p2-legs">0</span></div>
-        <div id="sp-p2-score" class="display-score">501</div>
-        <div id="sp-p2-checkout" class="display-checkout"></div>
+        <div class="display-player-head">
+          <div id="sp-p2-name" class="display-name">Player 2</div>
+          <div class="display-legs-badge"><span id="sp-p2-legs">0</span></div>
+        </div>
+        <div class="display-score-wrap">
+          <div id="sp-p2-score" class="display-score">501</div>
+          <div id="sp-p2-checkout" class="display-checkout"></div>
+        </div>
         <div class="display-stats-row">
-          <div>3-Dart Avg: <strong id="sp-p2-avg">0.00</strong></div>
-          <div>Last: <strong id="sp-p2-last">-</strong></div>
+          <div>3-Dart Avg <strong id="sp-p2-avg">0.00</strong></div>
+          <div>Last <strong id="sp-p2-last">-</strong></div>
         </div>
       </div>
+
+      <div class="hist-col hist-right" id="sp-p2-hist" aria-label="Player 2 recent throws"></div>
     </main>
 
     <!-- Captured Dart Photos Strip (Spectator) -->
@@ -561,7 +560,10 @@
       </div>
     </div>
 
-    <button class="btn btn-secondary fs-toggle-btn" id="btn-toggle-fullscreen">⛶ Fullscreen</button>
+    <div class="sp-corner-controls">
+      <button class="btn btn-secondary btn-sm" id="btn-toggle-bust-anim" title="Toggle Bowling Bust Animation">🎬 Animation: ON</button>
+      <button class="btn btn-secondary btn-sm" id="btn-toggle-fullscreen">⛶ Fullscreen</button>
+    </div>
   </div>
 
   <!-- ==================== MOBILE REMOTE SCORER SCREEN ==================== -->
@@ -633,7 +635,7 @@
       <div id="rem-view-numpad" class="rem-numpad-view">
         <!-- Darts at double prompt (shown when on finish) -->
         <div id="rem-double-prompt" class="rem-double-bar" style="display: none;">
-          <span style="font-size: 0.85rem;">🎯 Darts at double:</span>
+          <span class="rem-dbl-label" style="font-size: 0.85rem;">🎯 Darts at double:</span>
           <div class="rem-dbl-buttons">
             <button class="rem-dbl-btn selected" data-count="0">0</button>
             <button class="rem-dbl-btn" data-count="1">1</button>
@@ -782,6 +784,7 @@
       <span>New Dart Diff: <strong id="cam-circle-meter-text" style="color: var(--accent-gold);">0.00%</strong></span>
       <span>Retrieval &gt;<span id="cam-ret-label">14</span>%</span>
     </div>
+    <div id="cam-debug-bar" style="padding: 2px 8px; font-size: 0.68rem; color: #8b949e; background: #0d1117; font-family: monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">cam: init</div>
 
     <!-- Offline Fallback Banner -->
     <div id="cam-fallback-notice" style="display: none; background: rgba(218, 54, 51, 0.2); border: 1px solid #da3633; padding: 6px 10px; font-size: 0.8rem; text-align: center;">
@@ -818,41 +821,22 @@
     <!-- Controls Row -->
     <div class="cam-controls-row">
       <button class="btn btn-primary btn-lg" id="cam-btn-manual-snap" style="flex: 2; font-weight: 700;">📸 Manual Snap</button>
-      <button class="btn btn-secondary btn-lg" id="cam-btn-reset-turn" style="flex: 1;">🔄 Reset Turn</button>
+      <button class="btn btn-secondary btn-lg" id="cam-btn-switch" style="flex: 1;">🔁 Lens</button>
+      <button class="btn btn-secondary btn-lg" id="cam-btn-reset-turn" style="flex: 1;">🔄 Reset</button>
     </div>
 
     <!-- Collapsible Settings Panel -->
     <div id="cam-settings-panel" class="cam-settings-drawer" style="display: none;">
-      <div style="font-weight: 700; margin-bottom: 0.6rem; color: var(--accent-gold);">⚙️ Detection Sensitivity Tuning</div>
+      <div style="font-weight: 700; margin-bottom: 0.6rem; color: var(--accent-gold);">⚙️ Detection Tuning</div>
       <div class="cam-setting-row">
-        <label for="slider-impact-sens">Move Trigger (Circle):</label>
+        <label for="slider-impact-sens">Sensitivity:</label>
         <input type="range" id="slider-impact-sens" min="0.02" max="1.0" step="0.02" value="0.08">
         <span id="val-impact-sens">0.08%</span>
-      </div>
-      <div class="cam-setting-row">
-        <label for="slider-circle-sens">New Dart in Circle (Min Diff):</label>
-        <input type="range" id="slider-circle-sens" min="0.02" max="1.5" step="0.02" value="0.08">
-        <span id="val-circle-sens">0.08%</span>
-      </div>
-      <div class="cam-setting-row">
-        <label for="slider-pixel-thresh">Pixel Contrast Threshold:</label>
-        <input type="range" id="slider-pixel-thresh" min="10" max="50" step="2" value="20">
-        <span id="val-pixel-thresh">20</span>
       </div>
       <div class="cam-setting-row">
         <label for="slider-circle-size">Target Circle Size:</label>
         <input type="range" id="slider-circle-size" min="140" max="340" step="10" value="240">
         <span id="val-circle-size">240px</span>
-      </div>
-      <div class="cam-setting-row">
-        <label for="slider-retrieval-cutoff">Retrieval Cutoff (Circle Hand):</label>
-        <input type="range" id="slider-retrieval-cutoff" min="6" max="35" step="1" value="14">
-        <span id="val-retrieval-cutoff">14%</span>
-      </div>
-      <div class="cam-setting-row">
-        <label for="slider-settle-delay">Settle Delay (Per Dart):</label>
-        <input type="range" id="slider-settle-delay" min="100" max="800" step="20" value="180">
-        <span id="val-settle-delay">180ms</span>
       </div>
     </div>
   </div>

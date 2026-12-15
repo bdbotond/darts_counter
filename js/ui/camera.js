@@ -1,6 +1,35 @@
 // Dartboard Camera Controller (?screen=camera)
-// Frame-difference motion detection, dart impact capture, retrieval rejection, and dataset upload
+// Single-pass luma motion detection, WAIT_FOR_CLEAR board clearing, sparse slots, and dataset upload
 window.App = window.App || {};
+
+// Pure helpers (unit-tested in test_camera_logic.js)
+App.mergeCameraSlots = function(localThumbs, localOnly, serverThumbs, resolveUri) {
+  const resolve = resolveUri || (u => u);
+  for (let i = 0; i < 3; i++) {
+    const srv = Array.isArray(serverThumbs) ? serverThumbs[i] : null;
+    if (srv) {
+      localThumbs[i] = resolve(srv);
+      localOnly[i] = false;
+    } else if (!(localOnly[i] && localThumbs[i])) {
+      localThumbs[i] = null;
+      localOnly[i] = false;
+    }
+  }
+  return localThumbs;
+};
+
+App.purgeFallbackQueue = function(queue, visitKey, dartIndex) {
+  if (!Array.isArray(queue) || !visitKey) return 0;
+  let removed = 0;
+  for (let i = queue.length - 1; i >= 0; i--) {
+    const item = queue[i];
+    if (item && item.visitKey === visitKey && (dartIndex == null || item.dartIndex === dartIndex)) {
+      queue.splice(i, 1);
+      removed++;
+    }
+  }
+  return removed;
+};
 
 App.initCamera = function() {
   const mainApp = document.getElementById("main-app-container");
@@ -16,50 +45,44 @@ App.initCamera = function() {
   const sync = new SyncHub(false);
   App.sync = sync;
 
-  // Active match/visit state
-  let currentMatchId = "match_live";
+  // Active match/visit state (stays disarmed until first GAME_STATE arrives)
+  let matchActive = false;
+  let wasFinished = false;
+  let currentMatchId = "";
   let currentLegIndex = 1;
   let currentVisitNumber = 1;
-  let activeVisitKey = `${currentMatchId}_L${currentLegIndex}_V${currentVisitNumber}`;
-
-  // Motion detection settings & state (persisted in localStorage, v2 keys for circle-only per-dart capture)
-  let minMotionThreshold = parseFloat(localStorage.getItem("cam_v2_move_sens")) || 0.0008;   // 0.08% circle movement trigger
-  let minCircleThreshold = parseFloat(localStorage.getItem("cam_v2_circle_sens")) || 0.0008; // 0.08% circle-only new dart presence
-  let retrievalCutoff = parseFloat(localStorage.getItem("cam_v2_ret_cutoff")) || 0.14;       // >14% circle changed = hand pulling darts out
-  let settleDelayMs = parseInt(localStorage.getItem("cam_v2_settle_ms"), 10) || 180;         // 180ms motionless inside circle before snapping each dart
-  let pixelDiffThreshold = parseInt(localStorage.getItem("cam_v2_pixel_thresh"), 10) || 20;  // 0-255 grayscale diff threshold
-  let circleSizePx = parseInt(localStorage.getItem("cam_v2_circle_px"), 10) || 240;          // Target circle diameter in CSS px
-  let lastCaptureTime = 0;
-  const captureCooldownMs = 280;
-
-  let dartCount = 0;
-  let visitDisarmed = false;
-  const capturedThumbs = [null, null, null];
+  let activeVisitKey = "";
   let previousVisitKey = "";
-  const CAM_FALLBACK_KEY = "cam_offline_fallback_queue";
-  function loadFallbackQueue() {
-    try {
-      return JSON.parse(localStorage.getItem(CAM_FALLBACK_KEY) || "[]");
-    } catch (e) {
-      return [];
-    }
-  }
-  function saveFallbackQueue(q) {
-    try {
-      localStorage.setItem(CAM_FALLBACK_KEY, JSON.stringify(q));
-    } catch (e) {}
-  }
-  const fallbackQueue = loadFallbackQueue();
 
-  // Detection pipeline state machine
-  // States: "IDLE", "IN_MOTION", "SETTLING"
+  // Detection parameters (2 user knobs + tested constants)
+  let sensitivity = parseFloat(localStorage.getItem("cam_v2_move_sens")) || 0.0008;
+  let circleSizePx = parseInt(localStorage.getItem("cam_v2_circle_px"), 10) || 240;
+  const PIXEL_DIFF_THRESHOLD = 20;
+  const RETRIEVAL_CUTOFF = 0.14;
+  const SETTLE_DELAY_MS = 180;
+  const CAPTURE_COOLDOWN_MS = 280;
+  const MAX_FALLBACK_QUEUE = 9;
+
+  // Visit & board-clear state
+  const capturedThumbs = [null, null, null];
+  const localOnlySlots = [false, false, false];
+  let visitDisarmed = false;
+  let waitingForClear = false;
+  let hasDartsInBoard = false;
+  let lastCaptureTime = 0;
+
+  // Lightweight capped in-memory retry queue for short LAN Wi-Fi drops
+  const fallbackQueue = [];
+  let isFlushingFallbacks = false;
+
+  // Motion state machine: "IDLE" | "IN_MOTION" | "SETTLING"
   let detectState = "IDLE";
   let motionStartTime = 0;
   let settleStartTime = 0;
   let peakMotion = 0;
   let isRetrievalEvent = false;
 
-  // Video & Canvas elements
+  // DOM elements
   const video = document.getElementById("cam-video");
   const motionMeter = document.getElementById("cam-motion-meter-fill");
   const motionText = document.getElementById("cam-motion-meter-text");
@@ -70,14 +93,13 @@ App.initCamera = function() {
     guideEl.style.width = `${circleSizePx}px`;
     guideEl.style.height = `${circleSizePx}px`;
   }
+  if (retLabel) retLabel.textContent = String(Math.round(RETRIEVAL_CUTOFF * 100));
   const statusBadge = document.getElementById("cam-status-badge");
   const visitKeyBadge = document.getElementById("cam-visit-key-badge");
   const fallbackNotice = document.getElementById("cam-fallback-notice");
-  if (fallbackNotice && fallbackQueue.length > 0) {
-    fallbackNotice.style.display = "block";
-  }
+  const debugBar = document.getElementById("cam-debug-bar");
 
-  // Analysis offscreen canvas (160x120 for fast ~20-30 FPS diff)
+  // Offscreen analysis canvas (160x120) and full-res snapshot canvas
   const procW = 160;
   const procH = 120;
   const procCanvas = document.createElement("canvas");
@@ -85,43 +107,68 @@ App.initCamera = function() {
   procCanvas.height = procH;
   const procCtx = procCanvas.getContext("2d", { willReadFrequently: true });
 
-  // Full-res snapshot canvas
   const snapCanvas = document.createElement("canvas");
   const snapCtx = snapCanvas.getContext("2d");
 
-  let prevFrameData = null;
-  let refFrameData = null;
-  let emptyBoardRefData = null;
+  // Luma frame references: { gray: Uint8Array, mean: number }
+  let prevFrame = null;
+  let refFrame = null;
+  let emptyBoardRef = null;
+  let preClearRef = null;
   const idleFrameHistory = [];
   let animFrameId = null;
 
+  function getCapturedCount() {
+    let n = 0;
+    for (let i = 0; i < 3; i++) if (capturedThumbs[i]) n++;
+    return n;
+  }
+
+  function getNextFreeSlot() {
+    for (let i = 0; i < 3; i++) if (!capturedThumbs[i]) return i + 1;
+    return 0;
+  }
+
+  function resolveThumbUri(uri) {
+    if (!uri) return null;
+    if (uri.startsWith("/")) {
+      const base = (sync && sync.serverBase) || "";
+      return `${base}${uri}`;
+    }
+    return uri;
+  }
+
   function updateStatus(text, type = "normal") {
     if (!statusBadge) return;
+    if (cameraError && type !== "error") return;
     statusBadge.textContent = text;
     statusBadge.className = `cam-badge cam-badge-${type}`;
   }
 
   function updateVisitDisplay() {
     if (visitKeyBadge) {
-      visitKeyBadge.textContent = `${activeVisitKey} (${dartCount}/3)`;
+      visitKeyBadge.textContent = matchActive
+        ? `${activeVisitKey} (${getCapturedCount()}/3)`
+        : "No Active Match";
     }
   }
 
   function renderThumbnails() {
+    const nextSlot = getNextFreeSlot();
+    const armed = matchActive && !visitDisarmed && !waitingForClear;
     for (let i = 1; i <= 3; i++) {
       const slot = document.getElementById(`cam-slot-${i}`);
       const img = document.getElementById(`cam-thumb-${i}`);
       const btnDel = document.getElementById(`cam-del-${i}`);
-      const dataUri = capturedThumbs[i - 1];
+      const uri = capturedThumbs[i - 1];
 
       if (slot) {
-        if (!visitDisarmed && i === dartCount + 1 && dartCount < 3) slot.classList.add("next-target");
+        if (armed && i === nextSlot) slot.classList.add("next-target");
         else slot.classList.remove("next-target");
       }
-
       if (img) {
-        if (dataUri) {
-          img.src = dataUri;
+        if (uri) {
+          img.src = uri;
           img.style.display = "block";
           if (btnDel) btnDel.style.display = "block";
         } else {
@@ -135,56 +182,208 @@ App.initCamera = function() {
   }
 
   function resetVisit(keepStatus = false) {
-    dartCount = 0;
-    visitDisarmed = false;
     capturedThumbs[0] = null;
     capturedThumbs[1] = null;
     capturedThumbs[2] = null;
+    localOnlySlots[0] = false;
+    localOnlySlots[1] = false;
+    localOnlySlots[2] = false;
+    visitDisarmed = false;
+    waitingForClear = false;
+    hasDartsInBoard = false;
+    preClearRef = null;
+    detectState = "IDLE";
+    isRetrievalEvent = false;
+    peakMotion = 0;
+    idleFrameHistory.length = 0;
+    if (prevFrame) {
+      refFrame = prevFrame;
+      emptyBoardRef = prevFrame;
+      idleFrameHistory.push(prevFrame);
+    }
+    renderThumbnails();
+    if (!keepStatus) {
+      updateStatus(matchActive ? "🟢 Armed (Dart 1/3)" : "⏳ Waiting for active match...", matchActive ? "ready" : "waiting");
+    }
+  }
+
+  function enterWaitForClear() {
+    capturedThumbs[0] = null;
+    capturedThumbs[1] = null;
+    capturedThumbs[2] = null;
+    localOnlySlots[0] = false;
+    localOnlySlots[1] = false;
+    localOnlySlots[2] = false;
+    visitDisarmed = false;
+    waitingForClear = true;
+    preClearRef = prevFrame || refFrame;
     detectState = "IDLE";
     isRetrievalEvent = false;
     peakMotion = 0;
     idleFrameHistory.length = 0;
     renderThumbnails();
-    if (!keepStatus) {
-      updateStatus(`🟢 Armed (Dart 1/3)`, "ready");
-    }
+    updateStatus("🖐️ Pull Darts to Arm Next Visit", "retrieval");
   }
 
-  // Camera initialization with fallbacks
-  async function startCamera() {
+  async function syncStagedFromServer(visitKey) {
+    if (!visitKey) return;
+    const base = (sync && sync.serverBase) || "";
+    try {
+      const res = await fetch(`${base}/api/camera/state?visitKey=${encodeURIComponent(visitKey)}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.visitKey !== activeVisitKey || !Array.isArray(data.thumbs)) return;
+      App.mergeCameraSlots(capturedThumbs, localOnlySlots, data.thumbs, resolveThumbUri);
+      const count = getCapturedCount();
+      if (count > 0) {
+        hasDartsInBoard = true;
+        waitingForClear = false;
+        visitDisarmed = count >= 3;
+      }
+      renderThumbnails();
+      if (count >= 3) updateStatus("🎯 3/3 Staged — Enter Score & Pull Darts", "ready");
+      else if (count > 0) updateStatus(`🟢 Armed (Dart ${getNextFreeSlot()}/3) — ${count} Staged`, "ready");
+    } catch (e) {}
+  }
+
+  // Camera initialization with fallbacks and lens switcher (mobile Safari/Chrome safe)
+  let activeStream = null;
+  let cameraError = "";
+  let videoDevices = [];
+  let activeDeviceIdx = -1;
+
+  function updateDebugBar(note = "") {
+    if (!debugBar) return;
+    const track = activeStream && activeStream.getVideoTracks()[0];
+    const tState = track ? `${track.readyState}${track.muted ? "/muted" : ""}` : "none";
+    const tLabel = track && track.label ? track.label.slice(0, 22) : "";
+    const vw = video ? video.videoWidth : 0;
+    const vh = video ? video.videoHeight : 0;
+    const rs = video ? video.readyState : 0;
+    const paused = video ? video.paused : true;
+    const sse = sync && sync.eventSource ? sync.eventSource.readyState : -1;
+    debugBar.textContent = `${location.protocol}//:${location.port} | ${vw}x${vh} rs=${rs} ${paused ? "PAUSED" : "PLAY"} trk=${tState} sse=${sse} ${tLabel} ${note}`.trim();
+  }
+
+  async function startCamera(deviceId = null) {
+    cameraError = "";
     updateStatus("Connecting camera...", "waiting");
-    const constraints = [
-      { video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
-      { video: { facingMode: { ideal: "environment" } }, audio: false },
-      { video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
-      { video: true, audio: false }
-    ];
+    updateDebugBar("starting");
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      const hint = location.protocol !== "https:" && location.hostname !== "localhost"
+        ? " — Use HTTPS Camera URL"
+        : "";
+      cameraError = `❌ Camera API Unavailable${hint}`;
+      updateStatus(cameraError, "error");
+      updateDebugBar("no mediaDevices");
+      return;
+    }
+
+    if (activeStream) {
+      activeStream.getTracks().forEach(t => t.stop());
+      activeStream = null;
+    }
+
+    const constraints = deviceId
+      ? [{ video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }, { video: { deviceId: { exact: deviceId } }, audio: false }]
+      : [
+          { video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+          { video: { facingMode: { ideal: "environment" } }, audio: false },
+          { video: true, audio: false }
+        ];
 
     let stream = null;
+    let lastErr = null;
     for (const c of constraints) {
       try {
         stream = await navigator.mediaDevices.getUserMedia(c);
         if (stream) break;
-      } catch (e) {}
+      } catch (e) {
+        lastErr = e;
+      }
     }
 
     if (!stream) {
-      updateStatus("❌ Camera Access Denied / Unavailable", "error");
+      const reason = lastErr && lastErr.name ? ` (${lastErr.name})` : "";
+      cameraError = `❌ Camera Blocked/Unavailable${reason}`;
+      updateStatus(cameraError, "error");
+      updateDebugBar(lastErr ? `${lastErr.name}: ${lastErr.message}` : "no stream");
       return;
     }
 
-    video.srcObject = stream;
-    video.onloadedmetadata = () => {
-      video.play().catch(() => {});
+    activeStream = stream;
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      videoDevices = all.filter(d => d.kind === "videoinput");
+      const curId = stream.getVideoTracks()[0]?.getSettings?.().deviceId;
+      if (curId) activeDeviceIdx = videoDevices.findIndex(d => d.deviceId === curId);
+    } catch (e) {}
+
+    video.muted = true;
+    video.playsInline = true;
+    video.setAttribute("muted", "");
+    video.setAttribute("playsinline", "");
+    video.setAttribute("autoplay", "");
+
+    let started = false;
+    let playBlocked = false;
+    const onVideoReady = () => {
+      if (started) return;
+      started = true;
       snapCanvas.width = video.videoWidth || 1280;
       snapCanvas.height = video.videoHeight || 720;
-      updateStatus("🟢 Armed (Dart 1/3)", "ready");
+      if (!playBlocked) {
+        updateStatus(matchActive ? "🟢 Armed (Dart 1/3)" : "⏳ Waiting for active match...", matchActive ? "ready" : "waiting");
+      }
+      updateDebugBar("ready");
       startDetectionLoop();
     };
+
+    const tryPlay = () => {
+      const p = video.play();
+      if (p && typeof p.then === "function") {
+        p.then(() => {
+          playBlocked = false;
+          updateDebugBar("playing");
+          if (video.videoWidth > 0) onVideoReady();
+        }).catch((err) => {
+          playBlocked = true;
+          updateStatus("▶ Tap video to start camera", "waiting");
+          updateDebugBar(`play blocked: ${err && err.name}`);
+        });
+      }
+    };
+
+    video.onloadedmetadata = () => {
+      tryPlay();
+      if (video.videoWidth > 0) onVideoReady();
+    };
+    video.oncanplay = () => {
+      if (video.paused) tryPlay();
+      if (video.videoWidth > 0) onVideoReady();
+    };
+    video.onclick = () => {
+      if (video.paused) tryPlay();
+    };
+
+    video.srcObject = stream;
+    tryPlay();
+    if (video.readyState >= 1 && video.videoWidth > 0) onVideoReady();
+    updateDebugBar("attached");
   }
 
-  // Circle mask: only pixels inside the on-screen guide circle count as motion.
-  // Maps the CSS circle to analysis pixels, accounting for object-fit: cover cropping.
+  setInterval(() => updateDebugBar(), 2000);
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      const track = activeStream && activeStream.getVideoTracks()[0];
+      if (!track || track.readyState === "ended") startCamera();
+      else if (video && video.paused) video.play().catch(() => {});
+    }
+  });
+
+  // Circle mask mapping CSS guide circle to analysis canvas pixels (accounting for object-fit: cover)
   let maskKey = "";
   let mask = null;
   let maskCount = procW * procH;
@@ -197,7 +396,7 @@ App.initCamera = function() {
     const key = `${vw}x${vh}_${W}x${H}_${r}`;
     if (key === maskKey) return;
     maskKey = key;
-    const s = Math.max(W / vw, H / vh);  // cover scale
+    const s = Math.max(W / vw, H / vh);
     const rx = (r / s) * (procW / vw);
     const ry = (r / s) * (procH / vh);
     mask = new Uint8Array(procW * procH);
@@ -210,37 +409,54 @@ App.initCamera = function() {
       }
     }
     if (maskCount === 0) { mask = null; maskCount = procW * procH; }
-  }
-
-  // Mean grayscale luminance for exposure normalization (auto-exposure / lighting compensation)
-  function computeMeanGray(data, activeMask, count) {
-    let sum = 0;
-    for (let i = 0, p = 0; i < data.length; i += 4, p++) {
-      if (activeMask && !activeMask[p]) continue;
-      sum += (data[i] * 299 + data[i + 1] * 587 + data[i + 2] * 114) / 1000;
+    // Refresh cached means for new mask geometry without losing emptyBoardRef mid-visit
+    prevFrame = null;
+    refFrame = null;
+    idleFrameHistory.length = 0;
+    if (hasDartsInBoard || waitingForClear) {
+      recomputeMean(emptyBoardRef);
+      recomputeMean(preClearRef);
+    } else {
+      emptyBoardRef = null;
+      preClearRef = null;
     }
-    return count > 0 ? (sum / count) : 0;
   }
 
-  // Frame difference calculation: useCircle=false for full-image movement, useCircle=true for circle-only dart detection
-  function computeDifference(currentData, previousData, useCircle = false) {
-    if (useCircle) updateMask();
-    let diffPixels = 0;
-    const curr = currentData.data;
-    const prev = previousData.data;
-    const activeMask = useCircle ? mask : null;
-    const denom = (useCircle && mask) ? maskCount : (procW * procH);
-    const meanShift = computeMeanGray(curr, activeMask, denom) - computeMeanGray(prev, activeMask, denom);
+  function recomputeMean(frame) {
+    if (!frame || !frame.gray) return;
+    let sum = 0;
+    for (let p = 0; p < frame.gray.length; p++) {
+      if (!mask || mask[p]) sum += frame.gray[p];
+    }
+    frame.mean = maskCount > 0 ? sum / maskCount : 0;
+  }
 
-    for (let i = 0, p = 0; i < curr.length; i += 4, p++) {
-      if (activeMask && !activeMask[p]) continue;
-      const g1 = (curr[i] * 299 + curr[i + 1] * 587 + curr[i + 2] * 114) / 1000;
-      const g2 = (prev[i] * 299 + prev[i + 1] * 587 + prev[i + 2] * 114) / 1000;
-      if (Math.abs((g1 - g2) - meanShift) > pixelDiffThreshold) {
+  // Single-pass RGBA -> grayscale Uint8Array + masked mean luminance
+  function extractLuma(rgba) {
+    const gray = new Uint8Array(procW * procH);
+    let sum = 0;
+    for (let i = 0, p = 0; p < gray.length; i += 4, p++) {
+      const g = (rgba[i] * 299 + rgba[i + 1] * 587 + rgba[i + 2] * 114) / 1000;
+      gray[p] = g;
+      if (!mask || mask[p]) sum += g;
+    }
+    return { gray, mean: maskCount > 0 ? sum / maskCount : 0 };
+  }
+
+  // Exposure-normalized circle difference between two luma frames
+  function diffFrames(a, b) {
+    if (!a || !b) return 0;
+    const g1 = a.gray;
+    const g2 = b.gray;
+    const meanShift = a.mean - b.mean;
+    let diffPixels = 0;
+    for (let p = 0; p < g1.length; p++) {
+      if (mask && !mask[p]) continue;
+      if (Math.abs((g1[p] - g2[p]) - meanShift) > PIXEL_DIFF_THRESHOLD) {
         diffPixels++;
       }
     }
-    return diffPixels / denom;
+    return diffPixels / maskCount;
   }
 
   // Main real-time frame processing loop
@@ -250,87 +466,81 @@ App.initCamera = function() {
       return;
     }
 
+    updateMask();
     procCtx.drawImage(video, 0, 0, procW, procH);
-    const currentFrameData = procCtx.getImageData(0, 0, procW, procH);
+    const curFrame = extractLuma(procCtx.getImageData(0, 0, procW, procH).data);
 
-    if (!prevFrameData) {
-      prevFrameData = currentFrameData;
-      refFrameData = currentFrameData;
-      emptyBoardRefData = currentFrameData;
-      idleFrameHistory.push(currentFrameData);
+    if (!prevFrame) {
+      prevFrame = curFrame;
+      refFrame = curFrame;
+      if (!emptyBoardRef) emptyBoardRef = curFrame;
+      idleFrameHistory.push(curFrame);
       animFrameId = requestAnimationFrame(processFrame);
       return;
     }
 
-    // Circle-only movement detection so body/arm movement outside the board never blocks Dart 2 or Dart 3
-    const motionRatio = computeDifference(currentFrameData, prevFrameData, true);
-    prevFrameData = currentFrameData;
+    const motionRatio = diffFrames(curFrame, prevFrame);
+    prevFrame = curFrame;
 
     // Update UI motion meter
     const motionPct = Math.min(motionRatio * 100, 25);
     if (motionMeter) {
       motionMeter.style.width = `${(motionPct / 25) * 100}%`;
-      if (motionRatio > retrievalCutoff) {
-        motionMeter.style.background = "var(--danger, #ff4d4f)";
-      } else if (motionRatio > minMotionThreshold) {
-        motionMeter.style.background = "var(--accent-gold, #e3b341)";
-      } else {
-        motionMeter.style.background = "var(--accent-blue, #58a6ff)";
-      }
+      if (motionRatio > RETRIEVAL_CUTOFF) motionMeter.style.background = "var(--danger, #ff4d4f)";
+      else if (motionRatio > sensitivity) motionMeter.style.background = "var(--accent-gold, #e3b341)";
+      else motionMeter.style.background = "var(--accent-blue, #58a6ff)";
     }
-    if (motionText) {
-      motionText.textContent = `${(motionRatio * 100).toFixed(2)}%`;
-    }
-    if (circleText && refFrameData) {
-      const cRatio = computeDifference(currentFrameData, refFrameData, true);
-      circleText.textContent = `${(cRatio * 100).toFixed(2)}%`;
+    if (motionText) motionText.textContent = `${(motionRatio * 100).toFixed(2)}%`;
+    if (circleText && refFrame) circleText.textContent = `${(diffFrames(curFrame, refFrame) * 100).toFixed(2)}%`;
+
+    if (!matchActive) {
+      emptyBoardRef = curFrame;
+      refFrame = curFrame;
+      animFrameId = requestAnimationFrame(processFrame);
+      return;
     }
 
     const now = performance.now();
 
-    // State machine (strictly inside the dartboard circle)
     if (detectState === "IDLE") {
-      if (motionRatio >= minMotionThreshold) {
+      if (motionRatio >= sensitivity) {
         detectState = "IN_MOTION";
         motionStartTime = now;
         peakMotion = motionRatio;
-        isRetrievalEvent = (motionRatio >= retrievalCutoff);
-        // Lock in a clean pre-motion reference frame from before the dart entered the circle
+        isRetrievalEvent = (motionRatio >= RETRIEVAL_CUTOFF);
         if (idleFrameHistory.length > 0) {
-          refFrameData = idleFrameHistory[0];
-          if (dartCount === 0) emptyBoardRefData = idleFrameHistory[0];
+          refFrame = idleFrameHistory[0];
+          if (!hasDartsInBoard && !waitingForClear) emptyBoardRef = idleFrameHistory[0];
         }
-        if (!visitDisarmed) {
-          updateStatus(`🟡 Dart ${dartCount + 1}/3 Incoming...`, "motion");
+        if (waitingForClear) {
+          updateStatus("🖐️ Clearing Board...", "retrieval");
+        } else if (!visitDisarmed && getNextFreeSlot() > 0) {
+          updateStatus(`🟡 Dart ${getNextFreeSlot()}/3 Incoming...`, "motion");
         }
       } else {
-        // Keep a 4-frame rolling buffer while idle so refFrameData is always clean before impact
-        idleFrameHistory.push(currentFrameData);
+        idleFrameHistory.push(curFrame);
         if (idleFrameHistory.length > 4) idleFrameHistory.shift();
-        refFrameData = idleFrameHistory[0];
-        if (dartCount === 0) emptyBoardRefData = idleFrameHistory[0];
+        refFrame = idleFrameHistory[0];
+        if (!hasDartsInBoard && !waitingForClear) emptyBoardRef = idleFrameHistory[0];
       }
     } else if (detectState === "IN_MOTION") {
       if (motionRatio > peakMotion) peakMotion = motionRatio;
-      if (motionRatio >= retrievalCutoff) isRetrievalEvent = true;
+      if (motionRatio >= RETRIEVAL_CUTOFF) isRetrievalEvent = true;
 
-      // When circle motion drops below threshold (or dart impact vibration finishes after 350ms), start settling timer
-      if (motionRatio < minMotionThreshold || (!isRetrievalEvent && (now - motionStartTime) > 350 && motionRatio < minMotionThreshold * 2)) {
+      if (motionRatio < sensitivity || (!isRetrievalEvent && (now - motionStartTime) > 350 && motionRatio < sensitivity * 2)) {
         detectState = "SETTLING";
         settleStartTime = now;
-        if (!visitDisarmed) {
-          updateStatus(`⏳ Capturing Dart ${dartCount + 1}/3...`, "settling");
+        if (!waitingForClear && !visitDisarmed && getNextFreeSlot() > 0) {
+          updateStatus(`⏳ Capturing Dart ${getNextFreeSlot()}/3...`, "settling");
         }
       }
     } else if (detectState === "SETTLING") {
-      // If motion inside circle kicks back up, return to IN_MOTION
-      if (motionRatio >= minMotionThreshold * 1.5) {
+      if (motionRatio >= sensitivity * 1.5) {
         detectState = "IN_MOTION";
         if (motionRatio > peakMotion) peakMotion = motionRatio;
-        if (motionRatio >= retrievalCutoff) isRetrievalEvent = true;
-      } else if (now - settleStartTime >= settleDelayMs) {
-        // Settled!
-        handleSettledMotion(currentFrameData);
+        if (motionRatio >= RETRIEVAL_CUTOFF) isRetrievalEvent = true;
+      } else if (now - settleStartTime >= SETTLE_DELAY_MS) {
+        handleSettledMotion(curFrame);
         detectState = "IDLE";
         peakMotion = 0;
         isRetrievalEvent = false;
@@ -345,30 +555,53 @@ App.initCamera = function() {
     animFrameId = requestAnimationFrame(processFrame);
   }
 
-  // Handle settled motion event
-  function handleSettledMotion(settledFrameData) {
-    const settled = settledFrameData || procCtx.getImageData(0, 0, procW, procH);
+  function handleSettledMotion(settled) {
+    // 1. Waiting for darts from previous visit to be pulled out
+    if (waitingForClear) {
+      const diffFromEmpty = emptyBoardRef ? diffFrames(settled, emptyBoardRef) : 0;
+      const diffFromDarts = preClearRef ? diffFrames(settled, preClearRef) : 1;
+      const retrievedAndChanged = (isRetrievalEvent || peakMotion >= RETRIEVAL_CUTOFF) && diffFromDarts >= sensitivity;
+      const returnedToEmpty = diffFromEmpty < sensitivity * 1.5;
 
-    // Check if event was a retrieval (large hand/body motion inside the circle)
-    if (isRetrievalEvent || peakMotion >= retrievalCutoff) {
       idleFrameHistory.length = 0;
       idleFrameHistory.push(settled);
-      refFrameData = settled;
-      if (dartCount > 0) {
-        // Only lock visit if darts were actually removed (board returned close to empty baseline) or all 3 darts were already thrown
-        const diffFromEmpty = emptyBoardRefData ? computeDifference(settled, emptyBoardRefData, true) : 0;
-        if (dartCount >= 3 || diffFromEmpty < minCircleThreshold * 1.5) {
+      refFrame = settled;
+
+      if (returnedToEmpty || retrievedAndChanged) {
+        waitingForClear = false;
+        hasDartsInBoard = false;
+        preClearRef = null;
+        emptyBoardRef = settled;
+        renderThumbnails();
+        updateStatus("🟢 Armed (Dart 1/3)", "ready");
+      } else {
+        updateStatus("🖐️ Pull Darts to Arm Next Visit", "retrieval");
+      }
+      return;
+    }
+
+    // 2. Hand/body retrieval inside circle during active visit
+    if (isRetrievalEvent || peakMotion >= RETRIEVAL_CUTOFF) {
+      idleFrameHistory.length = 0;
+      idleFrameHistory.push(settled);
+      refFrame = settled;
+      const count = getCapturedCount();
+      if (count > 0) {
+        const diffFromEmpty = emptyBoardRef ? diffFrames(settled, emptyBoardRef) : 0;
+        if (count >= 3 || diffFromEmpty < sensitivity * 1.5) {
           visitDisarmed = true;
+          hasDartsInBoard = false;
+          emptyBoardRef = settled;
           renderThumbnails();
-          updateStatus(`🔒 Board Cleared (${dartCount}d held) — Enter Score`, "retrieval");
+          updateStatus(`🔒 Board Cleared (${count}d held) — Enter Score`, "retrieval");
         } else {
-          updateStatus(`🟢 Armed (Dart ${dartCount + 1}/3) — ${dartCount} Staged`, "ready");
+          updateStatus(`🟢 Armed (Dart ${getNextFreeSlot()}/3) — ${count} Staged`, "ready");
         }
       } else if (!visitDisarmed) {
-        emptyBoardRefData = settled;
+        emptyBoardRef = settled;
         updateStatus("🚶 Retrieval Ignored — Board Cleared", "retrieval");
         setTimeout(() => {
-          if (!visitDisarmed) {
+          if (matchActive && !visitDisarmed && !waitingForClear && getCapturedCount() === 0) {
             updateStatus("🟢 Armed (Dart 1/3)", "ready");
           }
         }, 1000);
@@ -376,114 +609,109 @@ App.initCamera = function() {
       return;
     }
 
-    if (visitDisarmed || dartCount >= 3) {
+    // 3. Disarmed or all 3 slots filled
+    const nextSlot = getNextFreeSlot();
+    if (visitDisarmed || nextSlot === 0) {
       idleFrameHistory.length = 0;
       idleFrameHistory.push(settled);
-      refFrameData = settled;
+      refFrame = settled;
       return;
     }
 
-    // Dart detection inside the circle only: verify a new dart appeared vs previous frame (empty board or previous dart)
-    const circleChangeRatio = refFrameData ? computeDifference(settled, refFrameData, true) : 1;
+    // 4. Verify a new dart appeared inside the circle
+    const circleChangeRatio = refFrame ? diffFrames(settled, refFrame) : 1;
     const nowMs = performance.now();
     idleFrameHistory.length = 0;
     idleFrameHistory.push(settled);
-    refFrameData = settled;
+    refFrame = settled;
 
-    if (circleChangeRatio < minCircleThreshold || (nowMs - lastCaptureTime) < captureCooldownMs) {
-      updateStatus(`🟢 Armed (Dart ${dartCount + 1}/3)`, "ready");
+    if (circleChangeRatio < sensitivity || (nowMs - lastCaptureTime) < CAPTURE_COOLDOWN_MS) {
+      updateStatus(`🟢 Armed (Dart ${nextSlot}/3)`, "ready");
       return;
     }
 
     lastCaptureTime = nowMs;
-    captureAndUploadDart(dartCount + 1);
+    captureAndUploadDart(nextSlot);
   }
 
-  // Capture high-res JPEG and upload
-  function captureAndUploadDart(targetIndex) {
-    if (!video.videoWidth) return;
+  // Capture full-res JPEG and upload to server
+  function captureAndUploadDart(targetSlot) {
+    if (!video.videoWidth || !matchActive) return;
     snapCanvas.width = video.videoWidth;
     snapCanvas.height = video.videoHeight;
     snapCtx.drawImage(video, 0, 0, snapCanvas.width, snapCanvas.height);
 
     const ts = new Date().toISOString().replace(/[-:]/g, "").replace("T", "_").slice(0, 15);
+    const capturedAtMs = Date.now();
     const dataUri = snapCanvas.toDataURL("image/jpeg", 0.88);
 
-    dartCount = targetIndex;
-    if (dartCount >= 3) visitDisarmed = true;
-    capturedThumbs[targetIndex - 1] = dataUri;
+    capturedThumbs[targetSlot - 1] = dataUri;
+    localOnlySlots[targetSlot - 1] = true;
+    hasDartsInBoard = true;
+    const count = getCapturedCount();
+    if (count >= 3) visitDisarmed = true;
     renderThumbnails();
 
-    updateStatus(`📸 Dart ${targetIndex}/3 Staged (Saved after score)`, "capture");
+    updateStatus(`📸 Dart ${targetSlot}/3 Staged (Saved after score)`, "capture");
 
     const payload = {
       visitKey: activeVisitKey,
       matchId: currentMatchId,
       legIndex: currentLegIndex,
       visitNumber: currentVisitNumber,
-      dartIndex: targetIndex,
+      dartIndex: targetSlot,
       timestamp: ts,
+      capturedAtMs,
       imageBase64: dataUri
     };
 
     const base = (sync && sync.serverBase) || "";
-    const uploadUrl = `${base}/api/capture`;
-
-    // Attempt instant upload with 4s timeout
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 4000);
 
-    fetch(uploadUrl, {
+    fetch(`${base}/api/capture`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
       signal: controller.signal
     }).then(res => {
       clearTimeout(timeout);
-      if (res.ok) {
-        if (dartCount >= 3) {
-          updateStatus(`🎯 3/3 Staged — Pull Darts & Enter Score`, "ready");
-        } else {
-          updateStatus(`🟢 Armed (Dart ${dartCount + 1}/3) — ${targetIndex} Staged`, "ready");
+      if (!res.ok) throw new Error(`Server returned ${res.status}`);
+      if (payload.visitKey === activeVisitKey) {
+        localOnlySlots[targetSlot - 1] = false;
+        if (!waitingForClear) {
+          const c = getCapturedCount();
+          if (c >= 3) {
+            updateStatus("🎯 3/3 Staged — Enter Score & Pull Darts", "ready");
+          } else {
+            updateStatus(`🟢 Armed (Dart ${getNextFreeSlot()}/3) — ${c} Staged`, "ready");
+          }
         }
-      } else {
-        throw new Error(`Server returned ${res.status}`);
       }
-    }).catch(err => {
+    }).catch(() => {
       clearTimeout(timeout);
-      saveLocalFallback(payload, dataUri, targetIndex);
+      queueOfflineFallback(payload, targetSlot);
     });
   }
 
-  // Fallback if Wi-Fi / upload fails
-  function saveLocalFallback(payload, dataUri, targetIndex) {
-    payload.failedAttempts = (payload.failedAttempts || 0) + 1;
+  function queueOfflineFallback(payload, targetSlot) {
     if (!fallbackQueue.some(item => item.visitKey === payload.visitKey && item.dartIndex === payload.dartIndex)) {
+      if (fallbackQueue.length >= MAX_FALLBACK_QUEUE) fallbackQueue.shift();
       fallbackQueue.push(payload);
-      saveFallbackQueue(fallbackQueue);
     }
     if (fallbackNotice) fallbackNotice.style.display = "block";
-
-    if (payload.failedAttempts >= 3) {
-      try {
-        const a = document.createElement("a");
-        a.href = dataUri;
-        a.download = `fallback_${payload.timestamp}_${activeVisitKey}_d${targetIndex}.jpg`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-      } catch (e) {}
-    }
-
-    updateStatus(`💾 Upload queued offline (Dart ${targetIndex}/3)`, "error");
+    updateStatus(`💾 Upload queued offline (Dart ${targetSlot}/3)`, "error");
     setTimeout(() => {
-      if (dartCount < 3) updateStatus(`🟢 Armed (Dart ${dartCount + 1}/3)`, "ready");
-      else updateStatus(`🎯 All 3 Darts Captured`, "ready");
+      if (!matchActive || waitingForClear) return;
+      const next = getNextFreeSlot();
+      if (next > 0) updateStatus(`🟢 Armed (Dart ${next}/3)`, "ready");
+      else updateStatus("🎯 All 3 Darts Captured", "ready");
     }, 2500);
   }
 
   async function flushOfflineFallbacks() {
-    if (!fallbackQueue.length) return;
+    if (isFlushingFallbacks || !fallbackQueue.length) return;
+    isFlushingFallbacks = true;
     const base = (sync && sync.serverBase) || "";
     const remaining = [];
     for (const item of fallbackQueue) {
@@ -493,34 +721,60 @@ App.initCamera = function() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(item)
         });
-        if (!r.ok) remaining.push(item);
+        if (!r.ok) {
+          remaining.push(item);
+        } else if (item.visitKey === activeVisitKey && item.dartIndex >= 1 && item.dartIndex <= 3) {
+          localOnlySlots[item.dartIndex - 1] = false;
+        }
       } catch (e) {
         remaining.push(item);
       }
     }
     fallbackQueue.length = 0;
     fallbackQueue.push(...remaining);
-    saveFallbackQueue(fallbackQueue);
-    if (fallbackNotice) {
-      fallbackNotice.style.display = fallbackQueue.length > 0 ? "block" : "none";
-    }
+    if (fallbackNotice) fallbackNotice.style.display = fallbackQueue.length > 0 ? "block" : "none";
+    isFlushingFallbacks = false;
   }
 
   setInterval(flushOfflineFallbacks, 8000);
+  window.addEventListener("online", flushOfflineFallbacks);
 
-  // Sync listener: listen to match state changes to auto-update visit key
+  // Sync listener: auto-update visit key & enter WAIT_FOR_CLEAR if darts are still in board
   function onGameState(state) {
-    if (!state || !state.id) return;
+    if (!state || !state.id || state.active === false) {
+      matchActive = false;
+      activeVisitKey = "";
+      resetVisit(true);
+      updateStatus("⏳ Waiting for active match...", "waiting");
+      return;
+    }
+
     const newMatchId = state.id;
     const newLeg = state.currentLegIndex || 1;
     const newVisitNum = state.currentVisitNumber || 1;
     const newKey = state.activeVisitKey || `${newMatchId}_L${newLeg}_V${newVisitNum}`;
 
     if (state.isFinished) {
+      matchActive = true;
+      wasFinished = true;
       visitDisarmed = true;
       renderThumbnails();
       updateStatus(`🏆 Match Finished (${state.winner})`, "ready");
       return;
+    }
+
+    const wasActive = matchActive;
+    matchActive = true;
+
+    if (wasFinished) {
+      wasFinished = false;
+      visitDisarmed = false;
+      if (newKey === activeVisitKey) {
+        renderThumbnails();
+        const c = getCapturedCount();
+        updateStatus(c >= 3 ? "🎯 3/3 Staged — Enter Score & Pull Darts" : `🟢 Armed (Dart ${getNextFreeSlot()}/3)`, "ready");
+        syncStagedFromServer(newKey);
+      }
     }
 
     if (newKey !== activeVisitKey) {
@@ -529,31 +783,56 @@ App.initCamera = function() {
       currentMatchId = newMatchId;
       currentLegIndex = newLeg;
       currentVisitNumber = newVisitNum;
-      // New visit started on keypad -> auto-reset camera dart count
-      resetVisit();
+
+      if (wasActive && hasDartsInBoard) {
+        enterWaitForClear();
+      } else {
+        resetVisit();
+      }
+      syncStagedFromServer(newKey);
     }
     updateVisitDisplay();
   }
 
-  // UI button listeners
   function initUIListeners() {
-    // Manual snap button
     const btnManualSnap = document.getElementById("cam-btn-manual-snap");
     if (btnManualSnap) {
       btnManualSnap.addEventListener("click", () => {
-        if (dartCount < 3) {
-          captureAndUploadDart(dartCount + 1);
+        if (!matchActive) {
+          alert("Start a match on the scorer first.");
+          return;
+        }
+        waitingForClear = false;
+        const nextSlot = getNextFreeSlot();
+        if (nextSlot > 0) {
+          captureAndUploadDart(nextSlot);
         } else {
           alert("All 3 darts captured for this visit. Clear or reset turn to snap more.");
         }
       });
     }
 
-    // Reset turn button
+    const btnSwitch = document.getElementById("cam-btn-switch");
+    if (btnSwitch) {
+      btnSwitch.addEventListener("click", () => {
+        if (videoDevices.length > 1) {
+          activeDeviceIdx = (activeDeviceIdx + 1) % videoDevices.length;
+          startCamera(videoDevices[activeDeviceIdx].deviceId);
+        } else {
+          startCamera();
+        }
+      });
+    }
+
     const btnResetTurn = document.getElementById("cam-btn-reset-turn");
     if (btnResetTurn) {
       btnResetTurn.addEventListener("click", () => {
+        if (activeVisitKey) {
+          App.purgeFallbackQueue(fallbackQueue, activeVisitKey, null);
+          if (fallbackNotice) fallbackNotice.style.display = fallbackQueue.length > 0 ? "block" : "none";
+        }
         resetVisit();
+        if (!activeVisitKey) return;
         const base = (sync && sync.serverBase) || "";
         fetch(`${base}/api/camera/reset`, {
           method: "POST",
@@ -563,18 +842,20 @@ App.initCamera = function() {
       });
     }
 
-    // Individual delete buttons on thumbnails
+    // Individual delete buttons (sparse slot deletion)
     for (let i = 1; i <= 3; i++) {
       const btnDel = document.getElementById(`cam-del-${i}`);
       if (btnDel) {
         btnDel.addEventListener("click", (e) => {
           e.stopPropagation();
           capturedThumbs[i - 1] = null;
+          localOnlySlots[i - 1] = false;
+          App.purgeFallbackQueue(fallbackQueue, activeVisitKey, i);
+          if (fallbackNotice) fallbackNotice.style.display = fallbackQueue.length > 0 ? "block" : "none";
           visitDisarmed = false;
-          // Shift remaining or decrement dartCount
-          if (dartCount >= i) dartCount = i - 1;
+          hasDartsInBoard = getCapturedCount() > 0;
           renderThumbnails();
-          updateStatus(`Discarded Dart ${i}`, "ready");
+          updateStatus(`Discarded Dart ${i} — Armed (Dart ${getNextFreeSlot()}/3)`, "ready");
           const base = (sync && sync.serverBase) || "";
           fetch(`${base}/api/camera/reset`, {
             method: "POST",
@@ -585,7 +866,7 @@ App.initCamera = function() {
       }
     }
 
-    // Settings toggle and sliders
+    // Settings drawer (2 knobs: Sensitivity + Circle Size)
     const btnSettings = document.getElementById("cam-btn-settings");
     const settingsPanel = document.getElementById("cam-settings-panel");
     if (btnSettings && settingsPanel) {
@@ -599,36 +880,12 @@ App.initCamera = function() {
     const sliderSens = document.getElementById("slider-impact-sens");
     const valSens = document.getElementById("val-impact-sens");
     if (sliderSens && valSens) {
-      sliderSens.value = (minMotionThreshold * 100).toFixed(2);
-      valSens.textContent = `${(minMotionThreshold * 100).toFixed(2)}%`;
+      sliderSens.value = (sensitivity * 100).toFixed(2);
+      valSens.textContent = `${(sensitivity * 100).toFixed(2)}%`;
       sliderSens.addEventListener("input", (e) => {
-        minMotionThreshold = parseFloat(e.target.value) / 100;
-        localStorage.setItem("cam_v2_move_sens", String(minMotionThreshold));
+        sensitivity = parseFloat(e.target.value) / 100;
+        localStorage.setItem("cam_v2_move_sens", String(sensitivity));
         valSens.textContent = `${parseFloat(e.target.value).toFixed(2)}%`;
-      });
-    }
-
-    const sliderCircleSens = document.getElementById("slider-circle-sens");
-    const valCircleSens = document.getElementById("val-circle-sens");
-    if (sliderCircleSens && valCircleSens) {
-      sliderCircleSens.value = (minCircleThreshold * 100).toFixed(2);
-      valCircleSens.textContent = `${(minCircleThreshold * 100).toFixed(2)}%`;
-      sliderCircleSens.addEventListener("input", (e) => {
-        minCircleThreshold = parseFloat(e.target.value) / 100;
-        localStorage.setItem("cam_v2_circle_sens", String(minCircleThreshold));
-        valCircleSens.textContent = `${parseFloat(e.target.value).toFixed(2)}%`;
-      });
-    }
-
-    const sliderPixel = document.getElementById("slider-pixel-thresh");
-    const valPixel = document.getElementById("val-pixel-thresh");
-    if (sliderPixel && valPixel) {
-      sliderPixel.value = String(pixelDiffThreshold);
-      valPixel.textContent = String(pixelDiffThreshold);
-      sliderPixel.addEventListener("input", (e) => {
-        pixelDiffThreshold = parseInt(e.target.value, 10);
-        localStorage.setItem("cam_v2_pixel_thresh", String(pixelDiffThreshold));
-        valPixel.textContent = String(pixelDiffThreshold);
       });
     }
 
@@ -649,41 +906,13 @@ App.initCamera = function() {
       });
     }
 
-    const sliderRet = document.getElementById("slider-retrieval-cutoff");
-    const valRet = document.getElementById("val-retrieval-cutoff");
-    if (sliderRet && valRet) {
-      const retPct = Math.round(retrievalCutoff * 100);
-      sliderRet.value = String(retPct);
-      valRet.textContent = `${retPct}%`;
-      if (retLabel) retLabel.textContent = String(retPct);
-      sliderRet.addEventListener("input", (e) => {
-        retrievalCutoff = parseFloat(e.target.value) / 100;
-        localStorage.setItem("cam_v2_ret_cutoff", String(retrievalCutoff));
-        valRet.textContent = `${e.target.value}%`;
-        if (retLabel) retLabel.textContent = e.target.value;
-      });
-    }
-
-    const sliderSettle = document.getElementById("slider-settle-delay");
-    const valSettle = document.getElementById("val-settle-delay");
-    if (sliderSettle && valSettle) {
-      sliderSettle.value = String(settleDelayMs);
-      valSettle.textContent = `${settleDelayMs}ms`;
-      sliderSettle.addEventListener("input", (e) => {
-        settleDelayMs = parseInt(e.target.value, 10);
-        localStorage.setItem("cam_v2_settle_ms", String(settleDelayMs));
-        valSettle.textContent = `${settleDelayMs}ms`;
-      });
-    }
-
-    // Fallback retry button
     const btnRetryFallbacks = document.getElementById("cam-btn-retry-fallbacks");
     if (btnRetryFallbacks) {
       btnRetryFallbacks.addEventListener("click", async () => {
-        if (fallbackQueue.length === 0) return;
+        if (!fallbackQueue.length) return;
         btnRetryFallbacks.textContent = "Uploading...";
         await flushOfflineFallbacks();
-        if (fallbackQueue.length === 0) {
+        if (!fallbackQueue.length) {
           alert("All queued offline photos uploaded successfully!");
         } else {
           alert(`${fallbackQueue.length} photos still could not be uploaded.`);
@@ -697,32 +926,39 @@ App.initCamera = function() {
   sync.onState(onGameState);
   sync.onCamera((payload) => {
     if (!payload) return;
-    if (payload.reset) {
+    if (payload.reset && (!payload.visitKey || payload.visitKey === activeVisitKey)) {
       resetVisit(true);
+      updateStatus(matchActive ? "🟢 Armed (Dart 1/3)" : "⏳ Waiting for active match...", matchActive ? "ready" : "waiting");
       return;
     }
     if (payload.committed && (payload.visitKey === activeVisitKey || payload.visitKey === previousVisitKey)) {
       const n = (payload.savedFiles && payload.savedFiles.length) || 0;
-      updateStatus(`💾 Saved ${n} photo(s) with stats!`, "ready");
+      if (!waitingForClear) updateStatus(`💾 Saved ${n} photo(s) with stats!`, "ready");
       return;
     }
     if (payload.visitKey === activeVisitKey && Array.isArray(payload.thumbs)) {
-      for (let i = 0; i < 3; i++) capturedThumbs[i] = payload.thumbs[i] || null;
-      if (typeof payload.capturedDarts === "number") dartCount = payload.capturedDarts;
-      if (dartCount < 3 && !payload.visitEndedEarly) visitDisarmed = false;
-      renderThumbnails();
+      App.mergeCameraSlots(capturedThumbs, localOnlySlots, payload.thumbs, resolveThumbUri);
+      const count = getCapturedCount();
+      hasDartsInBoard = count > 0;
+      if (count > 0) {
+        waitingForClear = false;
+        visitDisarmed = count >= 3 || Boolean(payload.visitEndedEarly);
+        renderThumbnails();
+        if (!payload.visitEndedEarly) {
+          if (count >= 3) updateStatus("🎯 3/3 Staged — Enter Score & Pull Darts", "ready");
+          else updateStatus(`🟢 Armed (Dart ${getNextFreeSlot()}/3) — ${count} Staged`, "ready");
+        }
+      } else {
+        if (!payload.visitEndedEarly) visitDisarmed = false;
+        renderThumbnails();
+      }
     }
     if (payload.visitEndedEarly && payload.visitKey === activeVisitKey) {
       visitDisarmed = true;
-      const d = payload.dartsCount || dartCount;
-      for (let i = d; i < 3; i++) capturedThumbs[i] = null;
-      if (dartCount > d) dartCount = d;
+      const d = payload.dartsCount || getCapturedCount();
       renderThumbnails();
-      if (payload.bust) {
-        updateStatus(`💥 Bust (${d}d) — Pull Darts`, "retrieval");
-      } else if (payload.legWon) {
-        updateStatus(`🎯 Checkout (${d}d) — Pull Darts`, "ready");
-      }
+      if (payload.bust) updateStatus(`💥 Bust (${d}d) — Pull Darts`, "retrieval");
+      else if (payload.legWon) updateStatus(`🎯 Checkout (${d}d) — Pull Darts`, "ready");
     }
   });
   sync.request();

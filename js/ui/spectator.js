@@ -7,6 +7,7 @@ App.initSpectator = function() {
   spScreen.style.display = "flex";
 
   const sync = new SyncHub(false);
+  App.sync = sync;
   const waiting = document.getElementById("waiting-screen");
   const board = document.getElementById("spectator-scoreboard-main");
 
@@ -83,11 +84,14 @@ App.initSpectator = function() {
 
   sync.onState((state) => {
     if (!state || !state.id || state.active === false) {
+      App.currentVisitKey = "";
+      if (App.updateCameraBadge) App.updateCameraBadge(null);
       waiting.style.display = "flex";
       board.style.display = "none";
       lastSeenVisitKey = null;
       return;
     }
+    App.currentVisitKey = state.activeVisitKey || `${state.id}_L${state.currentLegIndex || 1}_V${state.currentVisitNumber || 1}`;
     waiting.style.display = "none";
     board.style.display = "grid";
 
@@ -129,6 +133,11 @@ App.initSpectator = function() {
     if (state.isBullOffDue) {
       document.getElementById("sp-p1-checkout").textContent = "🎯 BULL-OFF DECIDING LEG";
       document.getElementById("sp-p2-checkout").textContent = "🎯 BULL-OFF DECIDING LEG";
+    }
+
+    if (App.renderVisitHistory) {
+      App.renderVisitHistory(document.getElementById("sp-p1-hist"), state.p1Visits);
+      App.renderVisitHistory(document.getElementById("sp-p2-hist"), state.p2Visits);
     }
 
     const b1 = document.getElementById("sp-p1-box");

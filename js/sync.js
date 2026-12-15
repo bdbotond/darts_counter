@@ -68,6 +68,36 @@ class SyncHub {
     this.serverBase = base;
     this.serverAvailable = true;
     this.startEventSource();
+    this.startPollFallback();
+  }
+
+  startPollFallback() {
+    if (this._pollTimer) return;
+    const poll = async () => {
+      if (this.eventSource && this.eventSource.readyState === EventSource.OPEN) return;
+      try {
+        const res = await fetch((this.serverBase || "") + "/api/state", { cache: "no-store" });
+        if (!res.ok) return;
+        this.serverAvailable = true;
+        const data = await res.json();
+        if (data.gameState) {
+          const sig = JSON.stringify([data.gameState.id, data.gameState.activeVisitKey, data.gameState.historyLength, data.gameState.isFinished, data.gameState.active]);
+          if (sig !== this._lastPolledGameSig) {
+            this._lastPolledGameSig = sig;
+            this.handleIncoming({ type: "GAME_STATE", payload: data.gameState }, "poll");
+          }
+        }
+        if (data.cameraState) {
+          const csig = JSON.stringify(data.cameraState);
+          if (csig !== this._lastPolledCamSig) {
+            this._lastPolledCamSig = csig;
+            this.handleIncoming({ type: "CAMERA_STATE", payload: data.cameraState }, "poll");
+          }
+        }
+      } catch (e) {}
+    };
+    setTimeout(poll, 500);
+    this._pollTimer = setInterval(poll, 2000);
   }
 
   startEventSource() {
@@ -83,6 +113,10 @@ class SyncHub {
       };
       es.onopen = () => {
         this.serverAvailable = true;
+        if (this._pendingRequest) {
+          this._pendingRequest = false;
+          this.request();
+        }
       };
       es.onerror = () => {
         if (es.readyState === EventSource.CLOSED) {
@@ -180,7 +214,11 @@ class SyncHub {
     if (this.bc) {
       try { this.bc.postMessage(msg); } catch (e) {}
     }
-    this._postToNetwork(msg);
+    if (!this.serverAvailable) {
+      this._pendingRequest = true;
+    } else {
+      this._postToNetwork(msg);
+    }
   }
 
   onState(fn) {
