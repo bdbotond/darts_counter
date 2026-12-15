@@ -140,6 +140,9 @@ App.initSpectator = function() {
     }
   });
 
+  sync.onCamera((payload) => {
+    if (App.updateCameraBadge) App.updateCameraBadge(payload);
+  });
   sync.request();
 
   // Load phone connect QR onto spectator waiting screen

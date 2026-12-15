@@ -180,9 +180,61 @@ App.initScorerUI = function() {
 
 App.lastCameraCapturedDarts = 0;
 
+const PENDING_COMMITS_KEY = "darts_pending_dataset_commits";
+let isFlushingCommits = false;
+
+function getPendingCommits() {
+  try {
+    return JSON.parse(localStorage.getItem(PENDING_COMMITS_KEY) || "[]");
+  } catch (e) {
+    return [];
+  }
+}
+
+function savePendingCommits(queue) {
+  try {
+    localStorage.setItem(PENDING_COMMITS_KEY, JSON.stringify(queue));
+  } catch (e) {}
+}
+
+async function flushPendingCommits() {
+  if (isFlushingCommits) return;
+  const queue = getPendingCommits();
+  if (!queue.length) return;
+
+  isFlushingCommits = true;
+  const base = (App.sync && App.sync.serverBase) || "";
+
+  while (queue.length > 0) {
+    const item = queue[0];
+    try {
+      const res = await fetch(`${base}/api/dataset/commit_visit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(item)
+      });
+      if (!res.ok) {
+        throw new Error(`Server status ${res.status}`);
+      }
+      queue.shift();
+      savePendingCommits(queue);
+    } catch (err) {
+      break;
+    }
+  }
+  isFlushingCommits = false;
+  if (queue.length > 0) {
+    setTimeout(flushPendingCommits, 5000);
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("online", () => flushPendingCommits());
+  setTimeout(flushPendingCommits, 1000);
+}
+
 App.commitVisitToDataset = function(visitRecord, match) {
   if (!visitRecord || !match) return;
-  const base = (App.sync && App.sync.serverBase) || "";
   const payload = {
     visitKey: visitRecord.visitKey,
     matchId: match.id,
@@ -192,21 +244,27 @@ App.commitVisitToDataset = function(visitRecord, match) {
     score: visitRecord.score,
     enteredScore: typeof visitRecord.enteredScore === "number" ? visitRecord.enteredScore : visitRecord.score,
     dartsCount: visitRecord.dartsCount || 3,
+    doubleAttempts: visitRecord.doubleAttempts || 0,
+    doubleHit: visitRecord.doubleHit || 0,
     bust: Boolean(visitRecord.bust),
     legWon: Boolean(visitRecord.legWon),
     matchWon: Boolean(visitRecord.matchWon),
     dartBreakdown: visitRecord.dartBreakdown || null
   };
   App.lastCameraCapturedDarts = 0;
-  fetch(`${base}/api/dataset/commit_visit`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  }).catch(() => {});
+
+  const queue = getPendingCommits();
+  if (!queue.some(q => q.visitKey === payload.visitKey)) {
+    queue.push(payload);
+    savePendingCommits(queue);
+  }
+  flushPendingCommits();
 };
 
 App.undoVisitFromDataset = function(visitKey) {
   if (!visitKey) return;
+  const queue = getPendingCommits().filter(q => q.visitKey !== visitKey);
+  savePendingCommits(queue);
   const base = (App.sync && App.sync.serverBase) || "";
   fetch(`${base}/api/dataset/undo_visit`, {
     method: "POST",
@@ -215,11 +273,67 @@ App.undoVisitFromDataset = function(visitKey) {
   }).catch(() => {});
 };
 
+App.openCamLightbox = function(srcUri) {
+  if (!srcUri) return;
+  const modal = document.getElementById("modal-cam-lightbox");
+  const img = document.getElementById("cam-lightbox-img");
+  if (modal && img) {
+    img.src = srcUri;
+    modal.style.display = "flex";
+  }
+};
+
+App.discardStagedDart = function(dartIndex) {
+  const base = (App.sync && App.sync.serverBase) || "";
+  const vk = (App.activeMatch && App.activeMatch.getActiveVisitKey)
+    ? App.activeMatch.getActiveVisitKey()
+    : (App.lastCameraVisitKey || "");
+  fetch(`${base}/api/camera/reset`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(dartIndex ? { visitKey: vk, dartIndex } : { visitKey: vk })
+  }).catch(() => {});
+};
+
+App.renderCameraThumbStrip = function(prefix, thumbs, allowDelete) {
+  const strip = document.getElementById(`${prefix}-camera-strip`);
+  if (!strip) return;
+  const list = Array.isArray(thumbs) ? thumbs : [null, null, null];
+  const hasAny = list.some(Boolean);
+  strip.style.display = hasAny ? "block" : "none";
+  for (let i = 1; i <= 3; i++) {
+    const slot = document.getElementById(`${prefix}-cam-slot-${i}`);
+    const img = document.getElementById(`${prefix}-cam-img-${i}`);
+    const del = document.getElementById(`${prefix}-cam-del-${i}`);
+    const uri = list[i - 1] || null;
+    if (img) {
+      if (uri) {
+        img.src = uri;
+        img.style.display = "block";
+        img.onclick = () => App.openCamLightbox(uri);
+        if (slot) slot.classList.add("has-img");
+        if (del && allowDelete) {
+          del.style.display = "block";
+          del.onclick = (e) => { e.stopPropagation(); App.discardStagedDart(i); };
+        }
+      } else {
+        img.src = "";
+        img.style.display = "none";
+        img.onclick = null;
+        if (slot) slot.classList.remove("has-img");
+        if (del) del.style.display = "none";
+      }
+    }
+  }
+};
+
 App.updateCameraBadge = function(data) {
-  if (data && (data.visitEndedEarly || data.reset)) return;
+  if (data && data.visitEndedEarly) return;
+  if (data && data.visitKey) App.lastCameraVisitKey = data.visitKey;
   const badge = document.getElementById("scorer-camera-badge");
   const remBadge = document.getElementById("rem-camera-badge");
   const count = (data && typeof data.capturedDarts === "number") ? data.capturedDarts : 0;
+  const thumbs = (data && Array.isArray(data.thumbs)) ? data.thumbs : [null, null, null];
   App.lastCameraCapturedDarts = count;
   const text = `📷 Cam: ${count}/3`;
   if (badge) {
@@ -242,6 +356,9 @@ App.updateCameraBadge = function(data) {
       remBadge.style.borderColor = "";
     }
   }
+  App.renderCameraThumbStrip("scorer", thumbs, true);
+  App.renderCameraThumbStrip("rem", thumbs, true);
+  App.renderCameraThumbStrip("sp", thumbs, false);
 };
 
   document.getElementById("btn-undo-turn").addEventListener("click", () => {
@@ -343,6 +460,11 @@ App.updateCameraBadge = function(data) {
         if (btnOk) btnOk.click();
       }
     });
+  }
+
+  const btnClearCam = document.getElementById("scorer-btn-clear-cam");
+  if (btnClearCam) {
+    btnClearCam.addEventListener("click", () => App.discardStagedDart(null));
   }
 
   // --- Connect Phone Modal ---

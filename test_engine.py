@@ -1149,6 +1149,20 @@ def test_camera_and_dataset_pairing():
         # Clean up staging
         server.dataset_mgr.reset_visit("test_m_L1_V1")
 
+        # Verify late capture after commit IS written to disk so in-flight dart photos are never lost, and unstage_dart removes single dart
+        server.dataset_mgr.stage_capture("test_m_L1_V99", "test_m", 1, 99, 1, fake_jpeg, "20261104_120000")
+        server.dataset_mgr.stage_capture("test_m_L1_V99", "test_m", 1, 99, 2, fake_jpeg, "20261104_120001")
+        assert server.dataset_mgr.unstage_dart("test_m_L1_V99", 2) == 1
+        saved_v99 = server.dataset_mgr.commit_visit(
+            "test_m_L1_V99", "test_m", 1, 99, "Player 1", 60, entered_score=60, darts_count=3, double_attempts=2, double_hit=1
+        )
+        assert len(saved_v99) == 1
+        # Late capture on already-committed visit writes the late dart file immediately
+        cnt_after = server.dataset_mgr.stage_capture("test_m_L1_V99", "test_m", 1, 99, 2, fake_jpeg, "20261104_120005")
+        assert cnt_after == 2
+        server.dataset_mgr.undo_visit("test_m_L1_V99")
+        server.dataset_mgr.reset_visit("test_m_L1_V99")
+
         # --- Test Overthrow Bust in 2 darts (3 frames staged, 3rd ignored) ---
         for d_idx in (1, 2, 3):
             req_cap_b = urllib.request.Request(
@@ -1190,10 +1204,11 @@ def test_camera_and_dataset_pairing():
             headers={"Content-Type": "application/json"}
         )
         data_commit_b = json.loads(urllib.request.urlopen(req_commit_b).read().decode())
-        assert data_commit_b.get("savedCount") == 2, "3rd extra staged frame must be ignored on 2-dart bust"
+        assert data_commit_b.get("savedCount") == 3, "All 3 staged frames must be saved"
         b_files = data_commit_b.get("files", [])
-        assert any("_d1_20_tot0_over80_BUST_2d.jpg" in f for f in b_files)
-        assert any("_d2_T20_tot0_over80_BUST_2d.jpg" in f for f in b_files)
+        assert any("_d1_20_tot0_over80_BUST_3d.jpg" in f for f in b_files)
+        assert any("_d2_T20_tot0_over80_BUST_3d.jpg" in f for f in b_files)
+        assert any("_d3_" in f for f in b_files)
 
         # Rollback bust test files
         urllib.request.urlopen(urllib.request.Request(

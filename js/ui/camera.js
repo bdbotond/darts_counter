@@ -22,16 +22,34 @@ App.initCamera = function() {
   let currentVisitNumber = 1;
   let activeVisitKey = `${currentMatchId}_L${currentLegIndex}_V${currentVisitNumber}`;
 
-  // Motion detection settings & state
-  let minMotionThreshold = 0.0015;  // 0.15% of pixels changed
-  let retrievalCutoff = 0.10;       // >10% changed = human hand/body pulling darts out
-  let settleDelayMs = 350;          // Time motionless before taking photo
-  let pixelDiffThreshold = 22;      // 0-255 grayscale diff threshold
+  // Motion detection settings & state (persisted in localStorage, v2 keys for circle-only per-dart capture)
+  let minMotionThreshold = parseFloat(localStorage.getItem("cam_v2_move_sens")) || 0.0008;   // 0.08% circle movement trigger
+  let minCircleThreshold = parseFloat(localStorage.getItem("cam_v2_circle_sens")) || 0.0008; // 0.08% circle-only new dart presence
+  let retrievalCutoff = parseFloat(localStorage.getItem("cam_v2_ret_cutoff")) || 0.14;       // >14% circle changed = hand pulling darts out
+  let settleDelayMs = parseInt(localStorage.getItem("cam_v2_settle_ms"), 10) || 180;         // 180ms motionless inside circle before snapping each dart
+  let pixelDiffThreshold = parseInt(localStorage.getItem("cam_v2_pixel_thresh"), 10) || 20;  // 0-255 grayscale diff threshold
+  let circleSizePx = parseInt(localStorage.getItem("cam_v2_circle_px"), 10) || 240;          // Target circle diameter in CSS px
+  let lastCaptureTime = 0;
+  const captureCooldownMs = 280;
 
   let dartCount = 0;
   let visitDisarmed = false;
   const capturedThumbs = [null, null, null];
-  const fallbackQueue = [];
+  let previousVisitKey = "";
+  const CAM_FALLBACK_KEY = "cam_offline_fallback_queue";
+  function loadFallbackQueue() {
+    try {
+      return JSON.parse(localStorage.getItem(CAM_FALLBACK_KEY) || "[]");
+    } catch (e) {
+      return [];
+    }
+  }
+  function saveFallbackQueue(q) {
+    try {
+      localStorage.setItem(CAM_FALLBACK_KEY, JSON.stringify(q));
+    } catch (e) {}
+  }
+  const fallbackQueue = loadFallbackQueue();
 
   // Detection pipeline state machine
   // States: "IDLE", "IN_MOTION", "SETTLING"
@@ -45,9 +63,19 @@ App.initCamera = function() {
   const video = document.getElementById("cam-video");
   const motionMeter = document.getElementById("cam-motion-meter-fill");
   const motionText = document.getElementById("cam-motion-meter-text");
+  const circleText = document.getElementById("cam-circle-meter-text");
+  const retLabel = document.getElementById("cam-ret-label");
+  const guideEl = document.querySelector(".cam-overlay-guide");
+  if (guideEl && circleSizePx) {
+    guideEl.style.width = `${circleSizePx}px`;
+    guideEl.style.height = `${circleSizePx}px`;
+  }
   const statusBadge = document.getElementById("cam-status-badge");
   const visitKeyBadge = document.getElementById("cam-visit-key-badge");
   const fallbackNotice = document.getElementById("cam-fallback-notice");
+  if (fallbackNotice && fallbackQueue.length > 0) {
+    fallbackNotice.style.display = "block";
+  }
 
   // Analysis offscreen canvas (160x120 for fast ~20-30 FPS diff)
   const procW = 160;
@@ -63,6 +91,8 @@ App.initCamera = function() {
 
   let prevFrameData = null;
   let refFrameData = null;
+  let emptyBoardRefData = null;
+  const idleFrameHistory = [];
   let animFrameId = null;
 
   function updateStatus(text, type = "normal") {
@@ -113,6 +143,7 @@ App.initCamera = function() {
     detectState = "IDLE";
     isRetrievalEvent = false;
     peakMotion = 0;
+    idleFrameHistory.length = 0;
     renderThumbnails();
     if (!keepStatus) {
       updateStatus(`🟢 Armed (Dart 1/3)`, "ready");
@@ -181,23 +212,35 @@ App.initCamera = function() {
     if (maskCount === 0) { mask = null; maskCount = procW * procH; }
   }
 
-  // Frame difference calculation (inside circle only)
-  function computeDifference(currentData, previousData) {
-    updateMask();
+  // Mean grayscale luminance for exposure normalization (auto-exposure / lighting compensation)
+  function computeMeanGray(data, activeMask, count) {
+    let sum = 0;
+    for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+      if (activeMask && !activeMask[p]) continue;
+      sum += (data[i] * 299 + data[i + 1] * 587 + data[i + 2] * 114) / 1000;
+    }
+    return count > 0 ? (sum / count) : 0;
+  }
+
+  // Frame difference calculation: useCircle=false for full-image movement, useCircle=true for circle-only dart detection
+  function computeDifference(currentData, previousData, useCircle = false) {
+    if (useCircle) updateMask();
     let diffPixels = 0;
     const curr = currentData.data;
     const prev = previousData.data;
+    const activeMask = useCircle ? mask : null;
+    const denom = (useCircle && mask) ? maskCount : (procW * procH);
+    const meanShift = computeMeanGray(curr, activeMask, denom) - computeMeanGray(prev, activeMask, denom);
 
     for (let i = 0, p = 0; i < curr.length; i += 4, p++) {
-      if (mask && !mask[p]) continue;
-      // Grayscale luminance
+      if (activeMask && !activeMask[p]) continue;
       const g1 = (curr[i] * 299 + curr[i + 1] * 587 + curr[i + 2] * 114) / 1000;
       const g2 = (prev[i] * 299 + prev[i + 1] * 587 + prev[i + 2] * 114) / 1000;
-      if (Math.abs(g1 - g2) > pixelDiffThreshold) {
+      if (Math.abs((g1 - g2) - meanShift) > pixelDiffThreshold) {
         diffPixels++;
       }
     }
-    return diffPixels / maskCount;
+    return diffPixels / denom;
   }
 
   // Main real-time frame processing loop
@@ -213,11 +256,14 @@ App.initCamera = function() {
     if (!prevFrameData) {
       prevFrameData = currentFrameData;
       refFrameData = currentFrameData;
+      emptyBoardRefData = currentFrameData;
+      idleFrameHistory.push(currentFrameData);
       animFrameId = requestAnimationFrame(processFrame);
       return;
     }
 
-    const motionRatio = computeDifference(currentFrameData, prevFrameData);
+    // Circle-only movement detection so body/arm movement outside the board never blocks Dart 2 or Dart 3
+    const motionRatio = computeDifference(currentFrameData, prevFrameData, true);
     prevFrameData = currentFrameData;
 
     // Update UI motion meter
@@ -235,37 +281,56 @@ App.initCamera = function() {
     if (motionText) {
       motionText.textContent = `${(motionRatio * 100).toFixed(2)}%`;
     }
+    if (circleText && refFrameData) {
+      const cRatio = computeDifference(currentFrameData, refFrameData, true);
+      circleText.textContent = `${(cRatio * 100).toFixed(2)}%`;
+    }
 
     const now = performance.now();
 
-    // State machine
+    // State machine (strictly inside the dartboard circle)
     if (detectState === "IDLE") {
       if (motionRatio >= minMotionThreshold) {
         detectState = "IN_MOTION";
         motionStartTime = now;
         peakMotion = motionRatio;
         isRetrievalEvent = (motionRatio >= retrievalCutoff);
-        updateStatus("🟡 Dart Incoming / Motion...", "motion");
+        // Lock in a clean pre-motion reference frame from before the dart entered the circle
+        if (idleFrameHistory.length > 0) {
+          refFrameData = idleFrameHistory[0];
+          if (dartCount === 0) emptyBoardRefData = idleFrameHistory[0];
+        }
+        if (!visitDisarmed) {
+          updateStatus(`🟡 Dart ${dartCount + 1}/3 Incoming...`, "motion");
+        }
+      } else {
+        // Keep a 4-frame rolling buffer while idle so refFrameData is always clean before impact
+        idleFrameHistory.push(currentFrameData);
+        if (idleFrameHistory.length > 4) idleFrameHistory.shift();
+        refFrameData = idleFrameHistory[0];
+        if (dartCount === 0) emptyBoardRefData = idleFrameHistory[0];
       }
     } else if (detectState === "IN_MOTION") {
       if (motionRatio > peakMotion) peakMotion = motionRatio;
       if (motionRatio >= retrievalCutoff) isRetrievalEvent = true;
 
-      // When motion drops below threshold, start settling timer
-      if (motionRatio < minMotionThreshold) {
+      // When circle motion drops below threshold (or dart impact vibration finishes after 350ms), start settling timer
+      if (motionRatio < minMotionThreshold || (!isRetrievalEvent && (now - motionStartTime) > 350 && motionRatio < minMotionThreshold * 2)) {
         detectState = "SETTLING";
         settleStartTime = now;
-        updateStatus("⏳ Frame Settling...", "settling");
+        if (!visitDisarmed) {
+          updateStatus(`⏳ Capturing Dart ${dartCount + 1}/3...`, "settling");
+        }
       }
     } else if (detectState === "SETTLING") {
-      // If motion kicks back up, return to IN_MOTION
-      if (motionRatio >= minMotionThreshold) {
+      // If motion inside circle kicks back up, return to IN_MOTION
+      if (motionRatio >= minMotionThreshold * 1.5) {
         detectState = "IN_MOTION";
         if (motionRatio > peakMotion) peakMotion = motionRatio;
         if (motionRatio >= retrievalCutoff) isRetrievalEvent = true;
       } else if (now - settleStartTime >= settleDelayMs) {
         // Settled!
-        handleSettledMotion();
+        handleSettledMotion(currentFrameData);
         detectState = "IDLE";
         peakMotion = 0;
         isRetrievalEvent = false;
@@ -281,26 +346,57 @@ App.initCamera = function() {
   }
 
   // Handle settled motion event
-  function handleSettledMotion() {
-    // Check if event was a retrieval (large motion like pulling out darts)
+  function handleSettledMotion(settledFrameData) {
+    const settled = settledFrameData || procCtx.getImageData(0, 0, procW, procH);
+
+    // Check if event was a retrieval (large hand/body motion inside the circle)
     if (isRetrievalEvent || peakMotion >= retrievalCutoff) {
-      updateStatus("🚶 Retrieval Ignored — Board Cleared", "retrieval");
-      refFrameData = procCtx.getImageData(0, 0, procW, procH);
-      // Do NOT call /api/camera/reset here so unsubmitted server-side staged photos
-      // remain intact if the player pulls their darts out before typing the score!
-      resetVisit(true);
-      setTimeout(() => {
-        if (!visitDisarmed) {
-          updateStatus("🟢 Armed (Dart 1/3)", "ready");
+      idleFrameHistory.length = 0;
+      idleFrameHistory.push(settled);
+      refFrameData = settled;
+      if (dartCount > 0) {
+        // Only lock visit if darts were actually removed (board returned close to empty baseline) or all 3 darts were already thrown
+        const diffFromEmpty = emptyBoardRefData ? computeDifference(settled, emptyBoardRefData, true) : 0;
+        if (dartCount >= 3 || diffFromEmpty < minCircleThreshold * 1.5) {
+          visitDisarmed = true;
+          renderThumbnails();
+          updateStatus(`🔒 Board Cleared (${dartCount}d held) — Enter Score`, "retrieval");
+        } else {
+          updateStatus(`🟢 Armed (Dart ${dartCount + 1}/3) — ${dartCount} Staged`, "ready");
         }
-      }, 1500);
+      } else if (!visitDisarmed) {
+        emptyBoardRefData = settled;
+        updateStatus("🚶 Retrieval Ignored — Board Cleared", "retrieval");
+        setTimeout(() => {
+          if (!visitDisarmed) {
+            updateStatus("🟢 Armed (Dart 1/3)", "ready");
+          }
+        }, 1000);
+      }
       return;
     }
 
-    // Localized dart impact
-    if (!visitDisarmed && dartCount < 3) {
-      captureAndUploadDart(dartCount + 1);
+    if (visitDisarmed || dartCount >= 3) {
+      idleFrameHistory.length = 0;
+      idleFrameHistory.push(settled);
+      refFrameData = settled;
+      return;
     }
+
+    // Dart detection inside the circle only: verify a new dart appeared vs previous frame (empty board or previous dart)
+    const circleChangeRatio = refFrameData ? computeDifference(settled, refFrameData, true) : 1;
+    const nowMs = performance.now();
+    idleFrameHistory.length = 0;
+    idleFrameHistory.push(settled);
+    refFrameData = settled;
+
+    if (circleChangeRatio < minCircleThreshold || (nowMs - lastCaptureTime) < captureCooldownMs) {
+      updateStatus(`🟢 Armed (Dart ${dartCount + 1}/3)`, "ready");
+      return;
+    }
+
+    lastCaptureTime = nowMs;
+    captureAndUploadDart(dartCount + 1);
   }
 
   // Capture high-res JPEG and upload
@@ -314,10 +410,11 @@ App.initCamera = function() {
     const dataUri = snapCanvas.toDataURL("image/jpeg", 0.88);
 
     dartCount = targetIndex;
+    if (dartCount >= 3) visitDisarmed = true;
     capturedThumbs[targetIndex - 1] = dataUri;
     renderThumbnails();
 
-    updateStatus(`📸 Captured Dart ${targetIndex}/3! Uploading...`, "capture");
+    updateStatus(`📸 Dart ${targetIndex}/3 Staged (Saved after score)`, "capture");
 
     const payload = {
       visitKey: activeVisitKey,
@@ -344,7 +441,11 @@ App.initCamera = function() {
     }).then(res => {
       clearTimeout(timeout);
       if (res.ok) {
-        updateStatus(`✓ Dart ${targetIndex}/3 Uploaded to PC!`, "ready");
+        if (dartCount >= 3) {
+          updateStatus(`🎯 3/3 Staged — Pull Darts & Enter Score`, "ready");
+        } else {
+          updateStatus(`🟢 Armed (Dart ${dartCount + 1}/3) — ${targetIndex} Staged`, "ready");
+        }
       } else {
         throw new Error(`Server returned ${res.status}`);
       }
@@ -356,25 +457,56 @@ App.initCamera = function() {
 
   // Fallback if Wi-Fi / upload fails
   function saveLocalFallback(payload, dataUri, targetIndex) {
-    fallbackQueue.push(payload);
+    payload.failedAttempts = (payload.failedAttempts || 0) + 1;
+    if (!fallbackQueue.some(item => item.visitKey === payload.visitKey && item.dartIndex === payload.dartIndex)) {
+      fallbackQueue.push(payload);
+      saveFallbackQueue(fallbackQueue);
+    }
     if (fallbackNotice) fallbackNotice.style.display = "block";
 
-    // Trigger local download fallback on phone
-    try {
-      const a = document.createElement("a");
-      a.href = dataUri;
-      a.download = `fallback_${payload.timestamp}_${activeVisitKey}_d${targetIndex}.jpg`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-    } catch (e) {}
+    if (payload.failedAttempts >= 3) {
+      try {
+        const a = document.createElement("a");
+        a.href = dataUri;
+        a.download = `fallback_${payload.timestamp}_${activeVisitKey}_d${targetIndex}.jpg`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } catch (e) {}
+    }
 
-    updateStatus(`💾 Upload failed - Saved to phone! (Dart ${targetIndex}/3)`, "error");
+    updateStatus(`💾 Upload queued offline (Dart ${targetIndex}/3)`, "error");
     setTimeout(() => {
       if (dartCount < 3) updateStatus(`🟢 Armed (Dart ${dartCount + 1}/3)`, "ready");
       else updateStatus(`🎯 All 3 Darts Captured`, "ready");
     }, 2500);
   }
+
+  async function flushOfflineFallbacks() {
+    if (!fallbackQueue.length) return;
+    const base = (sync && sync.serverBase) || "";
+    const remaining = [];
+    for (const item of fallbackQueue) {
+      try {
+        const r = await fetch(`${base}/api/capture`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(item)
+        });
+        if (!r.ok) remaining.push(item);
+      } catch (e) {
+        remaining.push(item);
+      }
+    }
+    fallbackQueue.length = 0;
+    fallbackQueue.push(...remaining);
+    saveFallbackQueue(fallbackQueue);
+    if (fallbackNotice) {
+      fallbackNotice.style.display = fallbackQueue.length > 0 ? "block" : "none";
+    }
+  }
+
+  setInterval(flushOfflineFallbacks, 8000);
 
   // Sync listener: listen to match state changes to auto-update visit key
   function onGameState(state) {
@@ -392,6 +524,7 @@ App.initCamera = function() {
     }
 
     if (newKey !== activeVisitKey) {
+      previousVisitKey = activeVisitKey;
       activeVisitKey = newKey;
       currentMatchId = newMatchId;
       currentLegIndex = newLeg;
@@ -437,10 +570,17 @@ App.initCamera = function() {
         btnDel.addEventListener("click", (e) => {
           e.stopPropagation();
           capturedThumbs[i - 1] = null;
+          visitDisarmed = false;
           // Shift remaining or decrement dartCount
           if (dartCount >= i) dartCount = i - 1;
           renderThumbnails();
           updateStatus(`Discarded Dart ${i}`, "ready");
+          const base = (sync && sync.serverBase) || "";
+          fetch(`${base}/api/camera/reset`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ visitKey: activeVisitKey, dartIndex: i })
+          }).catch(() => {});
         });
       }
     }
@@ -459,26 +599,79 @@ App.initCamera = function() {
     const sliderSens = document.getElementById("slider-impact-sens");
     const valSens = document.getElementById("val-impact-sens");
     if (sliderSens && valSens) {
+      sliderSens.value = (minMotionThreshold * 100).toFixed(2);
+      valSens.textContent = `${(minMotionThreshold * 100).toFixed(2)}%`;
       sliderSens.addEventListener("input", (e) => {
         minMotionThreshold = parseFloat(e.target.value) / 100;
-        valSens.textContent = `${e.target.value}%`;
+        localStorage.setItem("cam_v2_move_sens", String(minMotionThreshold));
+        valSens.textContent = `${parseFloat(e.target.value).toFixed(2)}%`;
+      });
+    }
+
+    const sliderCircleSens = document.getElementById("slider-circle-sens");
+    const valCircleSens = document.getElementById("val-circle-sens");
+    if (sliderCircleSens && valCircleSens) {
+      sliderCircleSens.value = (minCircleThreshold * 100).toFixed(2);
+      valCircleSens.textContent = `${(minCircleThreshold * 100).toFixed(2)}%`;
+      sliderCircleSens.addEventListener("input", (e) => {
+        minCircleThreshold = parseFloat(e.target.value) / 100;
+        localStorage.setItem("cam_v2_circle_sens", String(minCircleThreshold));
+        valCircleSens.textContent = `${parseFloat(e.target.value).toFixed(2)}%`;
+      });
+    }
+
+    const sliderPixel = document.getElementById("slider-pixel-thresh");
+    const valPixel = document.getElementById("val-pixel-thresh");
+    if (sliderPixel && valPixel) {
+      sliderPixel.value = String(pixelDiffThreshold);
+      valPixel.textContent = String(pixelDiffThreshold);
+      sliderPixel.addEventListener("input", (e) => {
+        pixelDiffThreshold = parseInt(e.target.value, 10);
+        localStorage.setItem("cam_v2_pixel_thresh", String(pixelDiffThreshold));
+        valPixel.textContent = String(pixelDiffThreshold);
+      });
+    }
+
+    const sliderCircleSize = document.getElementById("slider-circle-size");
+    const valCircleSize = document.getElementById("val-circle-size");
+    if (sliderCircleSize && valCircleSize) {
+      sliderCircleSize.value = String(circleSizePx);
+      valCircleSize.textContent = `${circleSizePx}px`;
+      sliderCircleSize.addEventListener("input", (e) => {
+        circleSizePx = parseInt(e.target.value, 10);
+        localStorage.setItem("cam_v2_circle_px", String(circleSizePx));
+        valCircleSize.textContent = `${circleSizePx}px`;
+        if (guideEl) {
+          guideEl.style.width = `${circleSizePx}px`;
+          guideEl.style.height = `${circleSizePx}px`;
+        }
+        maskKey = "";
       });
     }
 
     const sliderRet = document.getElementById("slider-retrieval-cutoff");
     const valRet = document.getElementById("val-retrieval-cutoff");
     if (sliderRet && valRet) {
+      const retPct = Math.round(retrievalCutoff * 100);
+      sliderRet.value = String(retPct);
+      valRet.textContent = `${retPct}%`;
+      if (retLabel) retLabel.textContent = String(retPct);
       sliderRet.addEventListener("input", (e) => {
         retrievalCutoff = parseFloat(e.target.value) / 100;
+        localStorage.setItem("cam_v2_ret_cutoff", String(retrievalCutoff));
         valRet.textContent = `${e.target.value}%`;
+        if (retLabel) retLabel.textContent = e.target.value;
       });
     }
 
     const sliderSettle = document.getElementById("slider-settle-delay");
     const valSettle = document.getElementById("val-settle-delay");
     if (sliderSettle && valSettle) {
+      sliderSettle.value = String(settleDelayMs);
+      valSettle.textContent = `${settleDelayMs}ms`;
       sliderSettle.addEventListener("input", (e) => {
         settleDelayMs = parseInt(e.target.value, 10);
+        localStorage.setItem("cam_v2_settle_ms", String(settleDelayMs));
         valSettle.textContent = `${settleDelayMs}ms`;
       });
     }
@@ -489,24 +682,8 @@ App.initCamera = function() {
       btnRetryFallbacks.addEventListener("click", async () => {
         if (fallbackQueue.length === 0) return;
         btnRetryFallbacks.textContent = "Uploading...";
-        const base = (sync && sync.serverBase) || "";
-        const remaining = [];
-        for (const item of fallbackQueue) {
-          try {
-            const r = await fetch(`${base}/api/capture`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(item)
-            });
-            if (!r.ok) remaining.push(item);
-          } catch (e) {
-            remaining.push(item);
-          }
-        }
-        fallbackQueue.length = 0;
-        fallbackQueue.push(...remaining);
+        await flushOfflineFallbacks();
         if (fallbackQueue.length === 0) {
-          if (fallbackNotice) fallbackNotice.style.display = "none";
           alert("All queued offline photos uploaded successfully!");
         } else {
           alert(`${fallbackQueue.length} photos still could not be uploaded.`);
@@ -523,6 +700,17 @@ App.initCamera = function() {
     if (payload.reset) {
       resetVisit(true);
       return;
+    }
+    if (payload.committed && (payload.visitKey === activeVisitKey || payload.visitKey === previousVisitKey)) {
+      const n = (payload.savedFiles && payload.savedFiles.length) || 0;
+      updateStatus(`💾 Saved ${n} photo(s) with stats!`, "ready");
+      return;
+    }
+    if (payload.visitKey === activeVisitKey && Array.isArray(payload.thumbs)) {
+      for (let i = 0; i < 3; i++) capturedThumbs[i] = payload.thumbs[i] || null;
+      if (typeof payload.capturedDarts === "number") dartCount = payload.capturedDarts;
+      if (dartCount < 3 && !payload.visitEndedEarly) visitDisarmed = false;
+      renderThumbnails();
     }
     if (payload.visitEndedEarly && payload.visitKey === activeVisitKey) {
       visitDisarmed = true;

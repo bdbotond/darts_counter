@@ -32,13 +32,15 @@ class DatasetManager:
     CSV_HEADER = [
         "timestamp", "match_id", "leg", "visit", "player",
         "dart_index", "darts_thrown", "dart_label", "dart_score", "dart_multiplier",
-        "visit_total", "entered_score", "is_bust", "outcome", "filename"
+        "visit_total", "entered_score", "double_attempts", "double_hit", "is_bust", "outcome", "filename"
     ]
 
     def __init__(self, root_dir):
         self.lock = threading.Lock()
         self.base_dir = os.path.join(root_dir, "photo_counter", "captured_dataset")
         self.images_dir = os.path.join(self.base_dir, "images")
+        self.pending_dir = os.path.join(self.images_dir, "pending")
+        self.unlabeled_dir = os.path.join(self.images_dir, "unlabeled")
         self.csv_path = os.path.join(self.base_dir, "labels.csv")
         self.jsonl_path = os.path.join(self.base_dir, "labels.jsonl")
         self.tls_dir = os.path.join(self.base_dir, ".tls")
@@ -46,14 +48,67 @@ class DatasetManager:
         self.committed_info = {}
         self.commit_history = {}
         self.ensure_dirs()
+        self.recover_pending()
 
     def ensure_dirs(self):
         os.makedirs(self.images_dir, exist_ok=True)
+        os.makedirs(self.pending_dir, exist_ok=True)
+        os.makedirs(self.unlabeled_dir, exist_ok=True)
         os.makedirs(self.tls_dir, exist_ok=True)
         if not os.path.exists(self.csv_path):
             with open(self.csv_path, "w", newline="", encoding="utf-8") as f:
                 writer = csv.writer(f)
                 writer.writerow(self.CSV_HEADER)
+
+    def _pending_paths(self, visit_key, dart_idx):
+        clean_vk = re.sub(r"[^a-zA-Z0-9_-]", "_", str(visit_key or "visit"))
+        base_name = f"{clean_vk}_d{dart_idx}"
+        img_path = os.path.join(self.pending_dir, f"{base_name}.jpg")
+        meta_path = os.path.join(self.pending_dir, f"{base_name}.json")
+        return img_path, meta_path
+
+    def recover_pending(self):
+        with self.lock:
+            if not os.path.exists(self.pending_dir):
+                return
+            now_ts = time.time()
+            for fname in os.listdir(self.pending_dir):
+                if not fname.endswith(".json"):
+                    continue
+                meta_path = os.path.join(self.pending_dir, fname)
+                img_path = os.path.splitext(meta_path)[0] + ".jpg"
+                try:
+                    mtime = os.path.getmtime(meta_path)
+                    if (now_ts - mtime) > 86400:
+                        if os.path.exists(img_path):
+                            dest = os.path.join(self.unlabeled_dir, os.path.basename(img_path))
+                            os.replace(img_path, dest)
+                        os.remove(meta_path)
+                        continue
+
+                    if not os.path.exists(img_path):
+                        os.remove(meta_path)
+                        continue
+
+                    with open(meta_path, "r", encoding="utf-8") as f:
+                        meta = json.load(f)
+                    with open(img_path, "rb") as f:
+                        img_bytes = f.read()
+
+                    vk = meta.get("visit_key")
+                    dart_idx = self._safe_int(meta.get("dart_index"), 1)
+                    if vk:
+                        if vk not in self.staged:
+                            self.staged[vk] = {}
+                        self.staged[vk][dart_idx] = {
+                            "image_bytes": img_bytes,
+                            "timestamp": meta.get("timestamp"),
+                            "match_id": meta.get("match_id"),
+                            "leg_index": meta.get("leg_index", 1),
+                            "visit_number": meta.get("visit_number", 1)
+                        }
+                except Exception:
+                    pass
 
     @staticmethod
     def _safe_int(val, default=0):
@@ -68,30 +123,39 @@ class DatasetManager:
             dart_idx = self._safe_int(dart_index, 1)
             if visit_key in self.committed_info:
                 info = self.committed_info[visit_key]
-                max_darts = self._safe_int(info.get("dartsCount"), 3)
-                if dart_idx > max_darts:
-                    return len(self.commit_history.get(visit_key, []))
-                sc_val = self._safe_int(info.get("score"), 0)
-                ent_val = self._safe_int(info.get("enteredScore"), sc_val)
-                saved_files = self._write_dart_file(
-                    ts, match_id or info.get("matchId", "match"),
-                    self._safe_int(leg_index or info.get("legIndex"), 1),
-                    self._safe_int(visit_number or info.get("visitNumber"), 1),
-                    info.get("player", ""),
-                    dart_idx,
-                    max_darts,
-                    image_bytes,
-                    sc_val,
-                    ent_val,
-                    info.get("bust", False),
-                    info.get("legWon", False),
-                    info.get("matchWon", False),
+                eff_darts = max(info.get("dartsCount", 3), dart_idx)
+                info["dartsCount"] = eff_darts
+                existing = self.commit_history.get(visit_key, [])
+                tag = f"_d{dart_idx}_"
+                if any(tag in fn for fn in existing):
+                    return len(existing)
+
+                files = self._write_dart_file(
+                    ts, info.get("matchId") or match_id, info.get("legIndex", 1), info.get("visitNumber", 1),
+                    info.get("player", ""), dart_idx, eff_darts, image_bytes,
+                    info.get("score", 0), info.get("enteredScore", 0),
+                    info.get("doubleAttempts", 0), info.get("doubleHit", 0),
+                    info.get("bust", False), info.get("legWon", False), info.get("matchWon", False),
                     info.get("dartBreakdown")
                 )
-                if visit_key not in self.commit_history:
-                    self.commit_history[visit_key] = []
-                self.commit_history[visit_key].extend(saved_files)
+                self.commit_history.setdefault(visit_key, []).extend(files)
                 return len(self.commit_history[visit_key])
+
+            img_path, meta_path = self._pending_paths(visit_key, dart_idx)
+            try:
+                with open(img_path, "wb") as f:
+                    f.write(image_bytes)
+                with open(meta_path, "w", encoding="utf-8") as f:
+                    json.dump({
+                        "visit_key": visit_key,
+                        "match_id": match_id,
+                        "leg_index": leg_index,
+                        "visit_number": visit_number,
+                        "dart_index": dart_idx,
+                        "timestamp": ts
+                    }, f)
+            except Exception:
+                pass
 
             if visit_key not in self.staged:
                 self.staged[visit_key] = {}
@@ -104,21 +168,51 @@ class DatasetManager:
             }
             return len(self.staged[visit_key])
 
-    def _write_dart_file(self, ts, match_id, leg, visit, player, dart_idx, darts_thrown, image_bytes, total_score, entered_score, is_bust, leg_won, match_won, dart_breakdown):
+    def unstage_dart(self, visit_key, dart_index):
+        with self.lock:
+            dart_idx = self._safe_int(dart_index, 1)
+            img_path, meta_path = self._pending_paths(visit_key, dart_idx)
+            try:
+                if os.path.exists(img_path): os.remove(img_path)
+                if os.path.exists(meta_path): os.remove(meta_path)
+            except Exception:
+                pass
+            if visit_key in self.staged:
+                self.staged[visit_key].pop(dart_idx, None)
+                return len(self.staged[visit_key])
+            return 0
+
+    def _write_dart_file(self, ts, match_id, leg, visit, player, dart_idx, darts_thrown, image_bytes, total_score, entered_score, double_attempts, double_hit, is_bust, leg_won, match_won, dart_breakdown):
         clean_match = re.sub(r"[^a-zA-Z0-9_-]", "", str(match_id or "match"))
         d_label = f"d{dart_idx}"
-        d_score = entered_score if is_bust else total_score
-        d_mult = 1
+        d_score = ""
+        d_mult = ""
         dart_caused_bust = bool(is_bust) and (dart_idx == darts_thrown)
 
-        if dart_breakdown and isinstance(dart_breakdown, list) and len(dart_breakdown) >= dart_idx:
-            item = dart_breakdown[dart_idx - 1]
-            if isinstance(item, dict):
-                d_label = str(item.get("label", item.get("score", f"d{dart_idx}")))
-                d_score = item.get("score", d_score)
-                d_mult = item.get("multiplier", 1)
+        if dart_breakdown and isinstance(dart_breakdown, list):
+            if len(dart_breakdown) >= dart_idx:
+                item = dart_breakdown[dart_idx - 1]
+                if isinstance(item, dict):
+                    d_label = str(item.get("label", item.get("score", f"d{dart_idx}")))
+                    d_score = item.get("score", 0)
+                    d_mult = item.get("multiplier", 1)
+            else:
+                d_label = f"d{dart_idx}_unmatched"
+                d_score = ""
+                d_mult = 0
         elif is_bust:
-            d_label = f"d{dart_idx}_over{entered_score}" if entered_score > 0 else f"d{dart_idx}_BUST"
+            if dart_caused_bust:
+                d_label = f"d{dart_idx}_over{entered_score}" if entered_score > 0 else f"d{dart_idx}_BUST"
+                d_score = entered_score
+                d_mult = 1
+            else:
+                d_label = f"d{dart_idx}"
+                d_score = ""
+                d_mult = 1
+        else:
+            d_label = f"d{dart_idx}"
+            d_score = ""
+            d_mult = 1
 
         clean_label = re.sub(r"[^a-zA-Z0-9_-]", "", d_label)
         if match_won:
@@ -143,7 +237,7 @@ class DatasetManager:
         row = [
             ts, clean_match, leg, visit, player,
             dart_idx, darts_thrown, clean_label, d_score, d_mult,
-            total_score, entered_score, bool(is_bust), outcome, filename
+            total_score, entered_score, double_attempts, double_hit, bool(is_bust), outcome, filename
         ]
         with open(self.csv_path, "a", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
@@ -154,6 +248,7 @@ class DatasetManager:
             "player": player, "dart_index": dart_idx, "darts_thrown": darts_thrown,
             "dart_label": clean_label, "dart_score": d_score, "dart_multiplier": d_mult,
             "visit_total": total_score, "entered_score": entered_score,
+            "double_attempts": double_attempts, "double_hit": double_hit,
             "is_bust": bool(is_bust), "dart_caused_bust": dart_caused_bust,
             "leg_won": bool(leg_won), "match_won": bool(match_won),
             "outcome": outcome, "filename": filename
@@ -163,37 +258,47 @@ class DatasetManager:
 
         return [filename]
 
-    def commit_visit(self, visit_key, match_id, leg_index, visit_number, player, score, entered_score=None, darts_count=3, bust=False, leg_won=False, match_won=False, dart_breakdown=None):
+    def commit_visit(self, visit_key, match_id, leg_index, visit_number, player, score, entered_score=None, darts_count=3, double_attempts=0, double_hit=0, bust=False, leg_won=False, match_won=False, dart_breakdown=None):
         with self.lock:
+            if visit_key in self.commit_history and visit_key not in self.staged:
+                return self.commit_history[visit_key]
+
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            staged_darts = self.staged.pop(visit_key, {})
+            max_staged = max(staged_darts.keys()) if staged_darts else 0
             if dart_breakdown and isinstance(dart_breakdown, list) and len(dart_breakdown) > 0:
-                effective_darts = min(max(len(dart_breakdown), 1), 3)
+                effective_darts = min(max(len(dart_breakdown), max_staged, 1), 3)
             else:
-                effective_darts = min(max(self._safe_int(darts_count, 3), 1), 3)
+                effective_darts = min(max(self._safe_int(darts_count, 3), max_staged, 1), 3)
 
             score_val = self._safe_int(score, 0)
             raw_entered = self._safe_int(entered_score, score_val)
             leg_val = self._safe_int(leg_index, 1)
             visit_val = self._safe_int(visit_number, 1)
+            dbl_att = self._safe_int(double_attempts, 0)
+            dbl_hit = self._safe_int(double_hit, 1 if (leg_won and dbl_att > 0) else 0)
             self.committed_info[visit_key] = {
                 "matchId": match_id, "legIndex": leg_val, "visitNumber": visit_val,
                 "player": player, "score": score_val, "enteredScore": raw_entered,
-                "dartsCount": effective_darts, "bust": bool(bust),
-                "legWon": bool(leg_won), "matchWon": bool(match_won),
+                "dartsCount": effective_darts, "doubleAttempts": dbl_att, "doubleHit": dbl_hit,
+                "bust": bool(bust), "legWon": bool(leg_won), "matchWon": bool(match_won),
                 "dartBreakdown": dart_breakdown
             }
             saved_files = []
-            staged_darts = self.staged.pop(visit_key, {})
             for dart_idx in sorted(staged_darts.keys()):
-                if dart_idx > effective_darts:
-                    continue
                 d = staged_darts[dart_idx]
                 files = self._write_dart_file(
                     d.get("timestamp") or ts, match_id, leg_val, visit_val,
                     player, dart_idx, effective_darts, d["image_bytes"],
-                    score_val, raw_entered, bust, leg_won, match_won, dart_breakdown
+                    score_val, raw_entered, dbl_att, dbl_hit, bust, leg_won, match_won, dart_breakdown
                 )
                 saved_files.extend(files)
+                img_p, meta_p = self._pending_paths(visit_key, dart_idx)
+                try:
+                    if os.path.exists(img_p): os.remove(img_p)
+                    if os.path.exists(meta_p): os.remove(meta_p)
+                except Exception:
+                    pass
 
             self.commit_history[visit_key] = saved_files
             return saved_files
@@ -226,6 +331,22 @@ class DatasetManager:
                         pass
             if restored:
                 self.staged[visit_key] = restored
+                for idx, r_item in restored.items():
+                    img_p, meta_p = self._pending_paths(visit_key, idx)
+                    try:
+                        with open(img_p, "wb") as f:
+                            f.write(r_item["image_bytes"])
+                        with open(meta_p, "w", encoding="utf-8") as f:
+                            json.dump({
+                                "visit_key": visit_key,
+                                "match_id": "",
+                                "leg_index": 1,
+                                "visit_number": 1,
+                                "dart_index": idx,
+                                "timestamp": r_item.get("timestamp", "")
+                            }, f)
+                    except Exception:
+                        pass
 
             if os.path.exists(self.csv_path):
                 rows = []
@@ -271,12 +392,37 @@ class DatasetManager:
                 return len(self.commit_history[visit_key])
             return 0
 
+    def get_staged_thumbs(self, visit_key):
+        with self.lock:
+            thumbs = [None, None, None]
+            if visit_key in self.staged:
+                for idx in (1, 2, 3):
+                    d = self.staged[visit_key].get(idx)
+                    if d and d.get("image_bytes"):
+                        b64 = base64.b64encode(d["image_bytes"]).decode("ascii")
+                        thumbs[idx - 1] = f"data:image/jpeg;base64,{b64}"
+            return thumbs
+
     def reset_visit(self, visit_key=None):
         with self.lock:
             if visit_key:
-                self.staged.pop(visit_key, None)
+                if visit_key in self.staged:
+                    for d_idx in list(self.staged[visit_key].keys()):
+                        img_p, meta_p = self._pending_paths(visit_key, d_idx)
+                        try:
+                            if os.path.exists(img_p): os.remove(img_p)
+                            if os.path.exists(meta_p): os.remove(meta_p)
+                        except Exception:
+                            pass
+                    self.staged.pop(visit_key, None)
             else:
                 self.staged.clear()
+                if os.path.exists(self.pending_dir):
+                    for fn in os.listdir(self.pending_dir):
+                        try:
+                            os.remove(os.path.join(self.pending_dir, fn))
+                        except Exception:
+                            pass
 
 dataset_mgr = DatasetManager(DIRECTORY)
 
@@ -336,6 +482,7 @@ class EventHub:
         self.lock = threading.Lock()
         self.listeners = set()
         self.latest_state = None
+        self.latest_camera_state = None
 
     def add_listener(self, q):
         with self.lock:
@@ -343,6 +490,8 @@ class EventHub:
             # Push latest state immediately on connect
             if self.latest_state:
                 q.put({"type": "GAME_STATE", "payload": self.latest_state})
+            if self.latest_camera_state:
+                q.put({"type": "CAMERA_STATE", "payload": self.latest_camera_state})
 
     def remove_listener(self, q):
         with self.lock:
@@ -352,6 +501,8 @@ class EventHub:
         with self.lock:
             if message.get("type") == "GAME_STATE":
                 self.latest_state = message.get("payload")
+            elif message.get("type") == "CAMERA_STATE":
+                self.latest_camera_state = message.get("payload")
             dead = []
             for q in list(self.listeners):
                 try:
@@ -762,7 +913,8 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
             query = parse_qs(parsed.query)
             vk = query.get("visitKey", [""])[0]
             count = dataset_mgr.get_staged_count(vk)
-            body = json.dumps({"status": "ok", "visitKey": vk, "capturedDarts": count}).encode("utf-8")
+            thumbs = dataset_mgr.get_staged_thumbs(vk)
+            body = json.dumps({"status": "ok", "visitKey": vk, "capturedDarts": count, "thumbs": thumbs}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -873,7 +1025,12 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                 )
                 hub.broadcast({
                     "type": "CAMERA_STATE",
-                    "payload": {"visitKey": vk, "dartIndex": d_idx, "capturedDarts": cnt}
+                    "payload": {
+                        "visitKey": vk,
+                        "dartIndex": d_idx,
+                        "capturedDarts": cnt,
+                        "thumbs": dataset_mgr.get_staged_thumbs(vk)
+                    }
                 })
                 resp = json.dumps({"status": "ok", "dartIndex": d_idx, "capturedDarts": cnt}).encode("utf-8")
                 self.send_response(200)
@@ -898,6 +1055,20 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
             try:
                 data = json.loads(body_bytes.decode("utf-8"))
                 vk = data.get("visitKey", "")
+                for item in (data.get("captures") or []):
+                    img_s = item.get("imageBase64", "")
+                    if "," in img_s:
+                        img_s = img_s.split(",", 1)[1]
+                    if img_s:
+                        dataset_mgr.stage_capture(
+                            visit_key=vk,
+                            match_id=data.get("matchId"),
+                            leg_index=data.get("legIndex", 1),
+                            visit_number=data.get("visitNumber", 1),
+                            dart_index=int(item.get("dartIndex", 1)),
+                            image_bytes=base64.b64decode(img_s),
+                            timestamp=item.get("timestamp")
+                        )
                 saved = dataset_mgr.commit_visit(
                     visit_key=vk,
                     match_id=data.get("matchId"),
@@ -909,6 +1080,8 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                     dart_breakdown=data.get("dartBreakdown"),
                     entered_score=data.get("enteredScore"),
                     darts_count=data.get("dartsCount", 3),
+                    double_attempts=data.get("doubleAttempts", 0),
+                    double_hit=data.get("doubleHit", 0),
                     leg_won=data.get("legWon", False),
                     match_won=data.get("matchWon", False)
                 )
@@ -917,6 +1090,7 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                     "payload": {
                         "visitKey": vk,
                         "capturedDarts": 0,
+                        "thumbs": [None, None, None],
                         "committed": True,
                         "savedFiles": saved,
                         "bust": bool(data.get("bust")),
@@ -951,7 +1125,12 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                 ok = dataset_mgr.undo_visit(vk)
                 hub.broadcast({
                     "type": "CAMERA_STATE",
-                    "payload": {"visitKey": vk, "capturedDarts": dataset_mgr.get_staged_count(vk), "undone": True}
+                    "payload": {
+                        "visitKey": vk,
+                        "capturedDarts": dataset_mgr.get_staged_count(vk),
+                        "thumbs": dataset_mgr.get_staged_thumbs(vk),
+                        "undone": True
+                    }
                 })
                 resp = json.dumps({"status": "ok", "undone": ok}).encode("utf-8")
                 self.send_response(200)
@@ -976,11 +1155,28 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
             try:
                 data = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
                 vk = data.get("visitKey")
-                dataset_mgr.reset_visit(vk)
-                hub.broadcast({
-                    "type": "CAMERA_STATE",
-                    "payload": {"visitKey": vk, "capturedDarts": 0, "reset": True}
-                })
+                d_idx = data.get("dartIndex")
+                if d_idx is not None:
+                    cnt = dataset_mgr.unstage_dart(vk, d_idx)
+                    hub.broadcast({
+                        "type": "CAMERA_STATE",
+                        "payload": {
+                            "visitKey": vk,
+                            "capturedDarts": cnt,
+                            "thumbs": dataset_mgr.get_staged_thumbs(vk)
+                        }
+                    })
+                else:
+                    dataset_mgr.reset_visit(vk)
+                    hub.broadcast({
+                        "type": "CAMERA_STATE",
+                        "payload": {
+                            "visitKey": vk,
+                            "capturedDarts": 0,
+                            "thumbs": [None, None, None],
+                            "reset": True
+                        }
+                    })
                 resp = json.dumps({"status": "ok"}).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
