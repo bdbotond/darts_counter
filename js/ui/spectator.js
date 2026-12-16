@@ -84,11 +84,13 @@ App.initSpectator = function() {
   let initialized = false;
 
   sync.onState((state) => {
+    const bullBanner = document.getElementById("sp-bulloff-banner");
     if (!state || !state.id || state.active === false) {
       App.currentVisitKey = "";
       if (App.updateCameraBadge) App.updateCameraBadge(null);
       waiting.style.display = "flex";
       board.style.display = "none";
+      if (bullBanner) bullBanner.style.display = "none";
       lastSeenVisitKey = null;
       initialized = false;
       return;
@@ -123,6 +125,25 @@ App.initSpectator = function() {
 
     document.getElementById("sp-p1-last").textContent = state.p1LastVisit ? (state.p1LastVisit.bust ? "BUST" : state.p1LastVisit.score) : "-";
     document.getElementById("sp-p2-last").textContent = state.p2LastVisit ? (state.p2LastVisit.bust ? "BUST" : state.p2LastVisit.score) : "-";
+
+    if (bullBanner) {
+      if (state.bullOffAfterRounds > 0 && !state.isFinished) {
+        const rem = typeof state.roundsRemaining === "number"
+          ? state.roundsRemaining
+          : Math.max(0, state.bullOffAfterRounds - Math.max(0, (state.currentRound || 1) - 1));
+        bullBanner.style.display = "inline-flex";
+        if (state.isBullOffDue || rem <= 0) {
+          bullBanner.textContent = "🎯 BULL-OFF DECIDING LEG";
+          bullBanner.classList.add("urgent");
+        } else {
+          bullBanner.textContent = `🎯 ${rem} ${rem === 1 ? "round" : "rounds"} left before Bull-off`;
+          bullBanner.classList.toggle("urgent", rem <= 2);
+        }
+      } else {
+        bullBanner.style.display = "none";
+        bullBanner.classList.remove("urgent");
+      }
+    }
 
     if (state.isBullOffDue) {
       document.getElementById("sp-p1-checkout").textContent = "🎯 BULL-OFF DECIDING LEG";

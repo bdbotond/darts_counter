@@ -528,6 +528,9 @@ class DartsMatch {
           winner: this.winner,
           bullOffAfterRounds: this.bullOffAfterRounds,
           currentRound: this.getCurrentRound(),
+          roundsRemaining: this.bullOffAfterRounds > 0
+            ? Math.max(0, this.bullOffAfterRounds - Math.min(this.currentLeg.visits[0].length, this.currentLeg.visits[1].length))
+            : 0,
           isBullOffDue: (this.bullOffAfterRounds > 0 && !this.isFinished &&
                          this.currentLeg.visits[0].length >= this.bullOffAfterRounds &&
                          this.currentLeg.visits[1].length >= this.bullOffAfterRounds),

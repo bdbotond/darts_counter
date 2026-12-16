@@ -225,10 +225,10 @@ App.submitNumericScore = function(val, isBust = false) {
     defaultDartsCount = App.lastCameraCapturedDarts;
   }
 
-  const shouldPrompt = Boolean(match.trackDoubles && match.doubleOut && canFinish);
+  const shouldPrompt = Boolean(match.doubleOut && canFinish && (match.trackDoubles || isCheckout));
 
-  const executeVisit = (dblAttempts, dCount) => {
-    match.recordVisit({ score, dartsCount: dCount, doubleAttempts: dblAttempts, bust: isBust });
+  const executeVisit = (dblAttempts, dCount, forcedBust = isBust) => {
+    match.recordVisit({ score, dartsCount: dCount, doubleAttempts: dblAttempts, bust: forcedBust });
     const lastVisit = match.history.length > 0 ? match.history[match.history.length - 1].visit : null;
     if (lastVisit && App.commitVisitToDataset) {
       App.commitVisitToDataset(lastVisit, match);
@@ -257,13 +257,14 @@ App.submitNumericScore = function(val, isBust = false) {
       score: isBust ? 0 : score,
       isBust,
       isCheckout,
+      trackDoubles: match.trackDoubles,
       defaultDartsCount,
-      onConfirm: ({ doubleAttempts, dartsCount }) => {
-        executeVisit(doubleAttempts, dartsCount);
+      onConfirm: ({ doubleAttempts, dartsCount, bust }) => {
+        executeVisit(doubleAttempts, dartsCount, Boolean(bust || isBust));
       }
     });
   } else {
-    executeVisit(0, defaultDartsCount);
+    executeVisit(0, defaultDartsCount, isBust);
   }
 };
 

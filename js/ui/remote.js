@@ -228,24 +228,60 @@ App.initRemote = function() {
       dCount = App.lastCameraCapturedDarts;
     }
 
-    sync.sendAction({
-      type: "VISIT",
-      score: isBust ? 0 : num,
-      enteredScore: num,
-      dartsCount: dCount,
-      doubleAttempts: remoteSelectedDoubleAttempts,
-      bust: isBust
-    });
+    const dispatchVisit = (finalBust, finalDblAttempts) => {
+      const dartsUsed = (!finalBust && isCheckout && dCount < finalDblAttempts) ? finalDblAttempts : dCount;
+      sync.sendAction({
+        type: "VISIT",
+        score: finalBust ? 0 : num,
+        enteredScore: num,
+        dartsCount: dartsUsed,
+        doubleAttempts: finalDblAttempts,
+        bust: finalBust
+      });
 
-    remoteNumVal = "";
-    remoteSelectedDoubleAttempts = 0;
-    remoteDartsCount = 3;
-    if (elDartsCountSel) elDartsCountSel.value = "3";
-    document.querySelectorAll(".rem-dbl-btn").forEach((b, idx) => {
-      if (idx === 0) b.classList.add("selected");
-      else b.classList.remove("selected");
-    });
-    updateNumpadDisplay();
+      remoteNumVal = "";
+      remoteSelectedDoubleAttempts = 0;
+      remoteDartsCount = 3;
+      if (elDartsCountSel) elDartsCountSel.value = "3";
+      document.querySelectorAll(".rem-dbl-btn").forEach((b, idx) => {
+        if (idx === 0) b.classList.add("selected");
+        else b.classList.remove("selected");
+      });
+      updateNumpadDisplay();
+    };
+
+    const dblOverlay = document.getElementById("rem-double-confirm-overlay");
+    if (isCheckout && currentState.doubleOut && dblOverlay) {
+      const pName = currentState.currentTurn === 0 ? currentState.player1 : currentState.player2;
+      const titleEl = document.getElementById("rem-dbl-confirm-title");
+      const subEl = document.getElementById("rem-dbl-confirm-sub");
+      const trackBtns = document.getElementById("rem-dbl-confirm-track-btns");
+      const yesBtn = document.getElementById("rem-btn-dbl-confirm-yes");
+      const bustBtn = document.getElementById("rem-btn-dbl-confirm-bust");
+      const cancelBtn = document.getElementById("rem-btn-dbl-confirm-cancel");
+      const trackDbl = currentState.trackDoubles !== false;
+
+      if (titleEl) titleEl.textContent = `🎯 ${pName} reached 0 from ${activeScore}`;
+      if (subEl) subEl.textContent = trackDbl ? "Finished on a Double? Pick darts at double or mark Bust:" : "Did they finish on a Double?";
+      if (trackBtns) trackBtns.style.display = trackDbl ? "flex" : "none";
+      if (yesBtn) yesBtn.style.display = trackDbl ? "none" : "block";
+
+      const closeOverlay = () => { dblOverlay.style.display = "none"; };
+      dblOverlay.querySelectorAll(".rem-dbl-confirm-btn").forEach(b => {
+        b.onclick = () => {
+          closeOverlay();
+          dispatchVisit(false, parseInt(b.dataset.dbl, 10) || 1);
+        };
+      });
+      if (yesBtn) yesBtn.onclick = () => { closeOverlay(); dispatchVisit(false, 1); };
+      if (bustBtn) bustBtn.onclick = () => { closeOverlay(); dispatchVisit(true, 0); };
+      if (cancelBtn) cancelBtn.onclick = closeOverlay;
+
+      dblOverlay.style.display = "flex";
+      return;
+    }
+
+    dispatchVisit(isBust, remoteSelectedDoubleAttempts);
   }
 
   function initListeners() {

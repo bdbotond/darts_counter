@@ -2138,3 +2138,27 @@ html[data-theme="light"] .stats-match-item.active {
   background: rgba(31, 138, 59, 0.12);
   border-color: var(--accent);
 }
+
+
+/* ==================== SPECTATOR BULL-OFF COUNTDOWN BANNER ==================== */
+.sp-bulloff-banner {
+  align-self: center;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  padding: 0.45rem 1.25rem;
+  border-radius: 999px;
+  background: rgba(210, 153, 34, 0.16);
+  border: 1px solid var(--accent-gold);
+  color: var(--accent-gold);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.sp-bulloff-banner.urgent {
+  background: rgba(218, 54, 51, 0.2);
+  border-color: var(--accent-red);
+  color: var(--accent-red);
+}

@@ -543,10 +543,10 @@ App.initModals = function() {
   document.getElementById("btn-modal-close-bottom").addEventListener("click", () => document.getElementById("modal-stats").style.display = "none");
 };
 
-App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, isCheckout, defaultDartsCount, onConfirm }) {
+App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, isCheckout, trackDoubles = true, defaultDartsCount, onConfirm }) {
   const modal = document.getElementById("modal-double-attempts");
   if (!modal) {
-    if (onConfirm) onConfirm({ doubleAttempts: isCheckout ? 1 : 0, dartsCount: defaultDartsCount });
+    if (onConfirm) onConfirm({ doubleAttempts: isCheckout ? 1 : 0, dartsCount: defaultDartsCount, bust: Boolean(isBust) });
     return;
   }
 
@@ -555,10 +555,16 @@ App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, is
   const inputEl = document.getElementById("modal-double-input");
   const dartsCountSel = document.getElementById("modal-double-darts-count");
   const btnGroup = document.getElementById("modal-double-btn-group");
+  const bustWrap = document.getElementById("modal-double-bust-wrap");
+  const yesBtn = document.getElementById("btn-modal-double-yes");
+  const bustBtn = document.getElementById("btn-modal-double-bust");
+  const manualRow = document.getElementById("modal-double-manual-row");
 
   if (isCheckout) {
-    contextEl.innerHTML = `🎯 <strong>${App.escapeHtml(player)}</strong> checked out <strong>${score}</strong>!`;
-    subtitleEl.textContent = "How many darts were thrown at doubles to finish?";
+    contextEl.innerHTML = `🎯 <strong>${App.escapeHtml(player)}</strong> reached 0 from <strong>${currentScore}</strong>!`;
+    subtitleEl.textContent = trackDoubles
+      ? "Finished on a Double? Pick darts at double (1–3), or mark as Bust:"
+      : "Did they finish on a Double?";
   } else if (isBust) {
     contextEl.innerHTML = `⚠️ <strong>${App.escapeHtml(player)}</strong> busted from <strong>${currentScore}</strong>`;
     subtitleEl.textContent = "How many darts were thrown at doubles before busting?";
@@ -566,6 +572,12 @@ App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, is
     contextEl.innerHTML = `🎯 <strong>${App.escapeHtml(player)}</strong> on <strong>${currentScore}</strong> (scored <strong>${score}</strong>)`;
     subtitleEl.textContent = "How many darts were thrown at doubles in this visit?";
   }
+
+  const showDblPicker = !isCheckout || trackDoubles;
+  if (btnGroup) btnGroup.style.display = showDblPicker ? "flex" : "none";
+  if (manualRow) manualRow.style.display = showDblPicker ? "flex" : "none";
+  if (bustWrap) bustWrap.style.display = isCheckout ? "block" : "none";
+  if (yesBtn) yesBtn.style.display = (isCheckout && !trackDoubles) ? "block" : "none";
 
   let recommendedDarts = defaultDartsCount || 3;
   if (isCheckout) {
@@ -606,13 +618,13 @@ App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, is
     window.removeEventListener("keydown", keyHandler);
   };
 
-  const confirmAction = (doubleAttempts) => {
+  const confirmAction = (doubleAttempts, asBust = false) => {
     closeModal();
     let finalDarts = dartsCountSel ? parseInt(dartsCountSel.value, 10) : defaultDartsCount;
-    if (isCheckout && finalDarts < doubleAttempts) {
+    if (isCheckout && !asBust && finalDarts < doubleAttempts) {
       finalDarts = doubleAttempts;
     }
-    if (onConfirm) onConfirm({ doubleAttempts, dartsCount: finalDarts });
+    if (onConfirm) onConfirm({ doubleAttempts, dartsCount: finalDarts, bust: asBust });
   };
 
   const keyHandler = (e) => {
@@ -623,15 +635,25 @@ App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, is
       if (numInput) numInput.focus();
       return;
     }
-    if (/^[0-3]$/.test(e.key) && !(e.key === "0" && isCheckout)) {
-      if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;
+    const inField = e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT");
+    if (isCheckout && !inField && (e.key === "b" || e.key === "B")) {
       e.preventDefault();
-      confirmAction(+e.key);
+      confirmAction(0, true);
+      return;
+    }
+    if (showDblPicker && /^[0-3]$/.test(e.key) && !(e.key === "0" && isCheckout)) {
+      if (inField) return;
+      e.preventDefault();
+      confirmAction(+e.key, false);
     } else if (e.key === "Enter") {
       e.preventDefault();
+      if (!showDblPicker) {
+        confirmAction(1, false);
+        return;
+      }
       const val = parseInt(inputEl.value, 10);
       const safeVal = isNaN(val) ? defaultAttempts : Math.min(Math.max(val, isCheckout ? 1 : 0), 3);
-      confirmAction(safeVal);
+      confirmAction(safeVal, false);
     }
   };
 
@@ -642,16 +664,19 @@ App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, is
   btnGroup.querySelectorAll(".modal-dbl-count-btn").forEach(b => {
     b.onclick = () => {
       const count = parseInt(b.dataset.count, 10);
-      confirmAction(count);
+      confirmAction(count, false);
     };
   });
+
+  if (yesBtn) yesBtn.onclick = () => confirmAction(1, false);
+  if (bustBtn) bustBtn.onclick = () => confirmAction(0, true);
 
   const submitBtn = document.getElementById("btn-modal-double-submit");
   if (submitBtn) {
     submitBtn.onclick = () => {
       const val = parseInt(inputEl.value, 10);
       const safeVal = isNaN(val) ? defaultAttempts : Math.min(Math.max(val, isCheckout ? 1 : 0), 3);
-      confirmAction(safeVal);
+      confirmAction(safeVal, false);
     };
   }
 
@@ -665,7 +690,7 @@ App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, is
   }
 
   modal.style.display = "flex";
-  if (inputEl) {
+  if (inputEl && showDblPicker) {
     inputEl.focus();
     inputEl.select();
   }
