@@ -34,10 +34,53 @@ window.App = {
     App.applyTheme(isLight ? "dark" : "light");
   },
 
+  getMatchPlayers: function(obj) {
+    if (obj && Array.isArray(obj.players) && obj.players.length >= 2) return obj.players;
+    return [(obj && obj.player1) || "Player 1", (obj && obj.player2) || "Player 2"];
+  },
+
+  getMatchLegs: function(obj) {
+    const players = App.getMatchPlayers(obj);
+    if (obj && Array.isArray(obj.legsWon) && obj.legsWon.length === players.length) return obj.legsWon;
+    return players.map((_, i) => (i === 0 ? ((obj && obj.legsP1) || 0) : (i === 1 ? ((obj && obj.legsP2) || 0) : 0)));
+  },
+
+  getMatchPlayerStats: function(obj) {
+    const players = App.getMatchPlayers(obj);
+    if (obj && Array.isArray(obj.playerStats) && obj.playerStats.length === players.length) return obj.playerStats;
+    return players.map((_, i) => (i === 0 ? ((obj && obj.p1Stats) || {}) : (i === 1 ? ((obj && obj.p2Stats) || {}) : {})));
+  },
+
+  formatMatchScoreSummary: function(obj) {
+    const players = App.getMatchPlayers(obj);
+    const legs = App.getMatchLegs(obj);
+    if (players.length === 2) {
+      return `${players[0]} ${legs[0] ?? 0} - ${legs[1] ?? 0} ${players[1]}`;
+    }
+    return players.map((name, i) => `${name} (${legs[i] ?? 0})`).join(" • ");
+  },
+
+  getPlayerColors: function(count, isLight) {
+    const base = isLight
+      ? ["#d93025", "#1f8a3b", "#1a73e8", "#9334e6", "#e37400", "#c2185b", "#00897b", "#5c6bc0"]
+      : ["#f2b84b", "#3fb68b", "#58a6ff", "#d2a8ff", "#f778ba", "#ffa657", "#56d4dd", "#a371f7"];
+    const out = [];
+    for (let i = 0; i < count; i++) {
+      if (i < base.length) out.push(base[i]);
+      else {
+        const hue = (i * 137.508) % 360;
+        out.push(isLight ? `hsl(${hue.toFixed(0)}, 68%, 42%)` : `hsl(${hue.toFixed(0)}, 75%, 65%)`);
+      }
+    }
+    return out;
+  },
+
   updateMatchInfoBadge: function(match) {
     if (!match) return;
-    const starterName = match.startingPlayer === 1 ? match.player2 : match.player1;
-    let info = `${match.startingScore} ${match.doubleOut ? "Double Out" : "Single Out"} (First to ${match.legsToWin}) • ${starterName} starts`;
+    const players = App.getMatchPlayers(match);
+    const starterName = players[match.startingPlayer] || players[0];
+    const countPrefix = players.length > 2 ? `${players.length}P • ` : "";
+    let info = `${countPrefix}${match.startingScore} ${match.doubleOut ? "Double Out" : "Single Out"} (First to ${match.legsToWin}) • ${starterName} starts`;
     if (match.bullOffAfterRounds > 0) info += ` • Bull-off R${match.bullOffAfterRounds}`;
     const badge = document.getElementById("match-info-badge");
     if (badge) badge.textContent = info;
@@ -297,9 +340,72 @@ window.App = {
       });
     }
 
+    const setupPlayersList = document.getElementById("setup-players-list");
+    const setupPlayerCount = document.getElementById("setup-player-count");
+    const btnAddSetupPlayer = document.getElementById("btn-setup-add-player");
+    let setupPlayerNames = ["Player 1", "Player 2"];
+
+    function renderSetupPlayers(focusIdx = -1) {
+      if (!setupPlayersList) return;
+      setupPlayersList.innerHTML = "";
+      setupPlayerNames.forEach((name, idx) => {
+        const row = document.createElement("div");
+        row.className = "setup-player-row";
+        const lbl = document.createElement("span");
+        lbl.className = "setup-player-idx";
+        lbl.textContent = `P${idx + 1}`;
+
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "form-control setup-player-name";
+        if (idx === 0) input.id = "setup-p1-name";
+        else if (idx === 1) input.id = "setup-p2-name";
+        input.value = name;
+        input.placeholder = `Player ${idx + 1}`;
+        input.addEventListener("input", () => {
+          setupPlayerNames[idx] = input.value;
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-secondary btn-sm setup-player-del";
+        delBtn.textContent = "✕";
+        delBtn.title = "Remove player";
+        delBtn.disabled = setupPlayerNames.length <= 2;
+        delBtn.addEventListener("click", () => {
+          if (setupPlayerNames.length <= 2) return;
+          setupPlayerNames.splice(idx, 1);
+          renderSetupPlayers();
+        });
+
+        row.appendChild(lbl);
+        row.appendChild(input);
+        row.appendChild(delBtn);
+        setupPlayersList.appendChild(row);
+      });
+      if (setupPlayerCount) setupPlayerCount.textContent = String(setupPlayerNames.length);
+      if (focusIdx >= 0) {
+        const inputs = setupPlayersList.querySelectorAll(".setup-player-name");
+        if (inputs[focusIdx]) {
+          inputs[focusIdx].focus();
+          inputs[focusIdx].select();
+        }
+      }
+    }
+
+    if (btnAddSetupPlayer) {
+      btnAddSetupPlayer.addEventListener("click", () => {
+        setupPlayerNames.push(`Player ${setupPlayerNames.length + 1}`);
+        renderSetupPlayers(setupPlayerNames.length - 1);
+      });
+    }
+    renderSetupPlayers();
+
     document.getElementById("btn-launch-match").addEventListener("click", () => {
-      const p1 = document.getElementById("setup-p1-name").value.trim() || "Player 1";
-      const p2 = document.getElementById("setup-p2-name").value.trim() || "Player 2";
+      const inputs = setupPlayersList ? Array.from(setupPlayersList.querySelectorAll(".setup-player-name")) : [];
+      const players = inputs.length >= 2
+        ? inputs.map((el, i) => el.value.trim() || `Player ${i + 1}`)
+        : ["Player 1", "Player 2"];
       const typeVal = document.getElementById("setup-game-type").value;
       let startingScore = parseInt(typeVal, 10);
       if (typeVal === "custom") startingScore = parseInt(document.getElementById("setup-custom-score").value, 10) || 501;
@@ -311,7 +417,16 @@ window.App = {
 
       App.currentTournamentMatch = null;
       document.getElementById("tournament-context-badge").style.display = "none";
-      App.promptMatchStarter({ player1: p1, player2: p2, startingScore, legsToWin, doubleOut, trackDoubles, bullOffAfterRounds });
+      App.promptMatchStarter({
+        players,
+        player1: players[0],
+        player2: players[1],
+        startingScore,
+        legsToWin,
+        doubleOut,
+        trackDoubles,
+        bullOffAfterRounds
+      });
     });
   },
 

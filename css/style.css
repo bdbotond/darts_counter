@@ -2162,3 +2162,228 @@ html[data-theme="light"] .stats-match-item.active {
   border-color: var(--accent-red);
   color: var(--accent-red);
 }
+
+/* ==================== MULTI-PLAYER (N-PLAYER) MATCH MODE ==================== */
+.setup-players-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 0.65rem;
+}
+
+.setup-player-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.setup-player-idx {
+  min-width: 28px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.setup-player-del {
+  padding: 0.35rem 0.55rem;
+  flex-shrink: 0;
+}
+
+.setup-player-del:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.scoreboard-multi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 1.1rem;
+  align-items: stretch;
+}
+
+.scoreboard-multi-grid[data-player-count="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.scoreboard-multi-grid[data-player-count="4"] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.multi-player-box {
+  padding: 0.8rem 0.95rem;
+  cursor: pointer;
+}
+
+.multi-player-box .score-display {
+  font-size: clamp(2.5rem, 4.2vw, 3.8rem);
+  margin: 0.45rem 0 0.25rem;
+}
+
+.multi-player-box .checkout-box {
+  min-height: 22px;
+  font-size: 0.9rem;
+  margin-bottom: 0.4rem;
+}
+
+.card-hist-strip {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  gap: 0.3rem;
+  overflow-x: auto;
+  justify-content: flex-start;
+  min-height: 26px;
+  margin-bottom: 0.45rem;
+  scrollbar-width: thin;
+}
+
+.card-hist-strip .hist-item {
+  padding: 0.18rem 0.45rem;
+  flex-shrink: 0;
+  gap: 0.28rem;
+}
+
+.card-hist-strip .hist-score {
+  font-size: 0.82rem;
+}
+
+.card-hist-strip .hist-left {
+  font-size: 0.68rem;
+}
+
+/* Spectator Multi-Player Grid */
+.display-main-multi {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 1rem;
+  padding: 1.25rem 1.75rem;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.display-main-multi[data-player-count="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.display-main-multi[data-player-count="4"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.display-multi-box {
+  padding: 1.15rem 1.4rem;
+}
+
+.display-multi-box .display-name {
+  font-size: clamp(1.2rem, 2.2vw, 2rem);
+}
+
+.display-multi-box .display-legs-badge {
+  font-size: clamp(0.95rem, 1.5vw, 1.4rem);
+  padding: 0.22rem 0.75rem;
+}
+
+.display-multi-box .display-score {
+  font-size: clamp(3.6rem, 8.5vw, 7.5rem);
+  letter-spacing: -3px;
+}
+
+.display-multi-box .display-checkout {
+  margin-top: 0.6rem;
+  font-size: clamp(1rem, 1.6vw, 1.5rem);
+  min-height: 1.9rem;
+}
+
+.display-multi-box .display-stats-row {
+  padding-top: 0.65rem;
+  font-size: clamp(0.88rem, 1.2vw, 1.15rem);
+}
+
+.sp-card-hist-strip {
+  justify-content: center;
+  margin-bottom: 0.55rem;
+}
+
+/* Remote Multi-Player Header */
+.remote-score-header-multi {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+  gap: 0.4rem;
+  padding: 0.45rem;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+.rem-multi-box {
+  padding: 0.35rem 0.4rem;
+}
+
+.rem-multi-box .rem-score {
+  font-size: 1.55rem;
+}
+
+.rem-multi-box .rem-player-name {
+  font-size: 0.8rem;
+}
+
+/* Bull-off Multi-Player Grids */
+.bo-players-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.9rem;
+  margin-bottom: 1.25rem;
+}
+
+.bo-player-card {
+  background: var(--bg-input);
+  padding: 1rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+
+.rem-bo-players-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 0.65rem;
+  margin-bottom: 1rem;
+}
+
+.rem-bo-player-col {
+  background: var(--bg-input);
+  padding: 0.65rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+
+/* Inspector Multi-Player Scoreboard */
+.insp-score-grid-multi {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 0.5rem;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.insp-score-grid-multi .insp-player-score {
+  font-size: 1.65rem;
+}
+
+@media (max-width: 900px) {
+  .scoreboard-multi-grid[data-player-count="3"],
+  .scoreboard-multi-grid[data-player-count="4"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .display-main-multi[data-player-count="3"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .scoreboard-multi-grid,
+  .scoreboard-multi-grid[data-player-count="3"],
+  .scoreboard-multi-grid[data-player-count="4"] {
+    grid-template-columns: 1fr;
+  }
+}

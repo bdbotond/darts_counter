@@ -10,6 +10,7 @@ App.initSpectator = function() {
   App.sync = sync;
   const waiting = document.getElementById("waiting-screen");
   const board = document.getElementById("spectator-scoreboard-main");
+  const multiBoard = document.getElementById("spectator-scoreboard-multi");
 
   const animToggleBtn = document.getElementById("btn-toggle-bust-anim");
   let bustAnimEnabled = localStorage.getItem("darts_bust_anim_enabled") !== "false";
@@ -36,8 +37,14 @@ App.initSpectator = function() {
 
   const triggerBustAnimation = (playerIndex) => {
     if (!bustAnimEnabled) return;
-    const boxId = playerIndex === 1 ? "sp-p2-box" : "sp-p1-box";
-    const box = document.getElementById(boxId);
+    let box = null;
+    if (multiBoard && multiBoard.style.display !== "none") {
+      box = document.getElementById(`sp-multi-p-${playerIndex}`);
+    }
+    if (!box) {
+      const boxId = playerIndex === 1 ? "sp-p2-box" : "sp-p1-box";
+      box = document.getElementById(boxId);
+    }
     if (!box) return;
 
     const oldStage = box.querySelector(".bust-anim-stage");
@@ -90,6 +97,10 @@ App.initSpectator = function() {
       if (App.updateCameraBadge) App.updateCameraBadge(null);
       waiting.style.display = "flex";
       board.style.display = "none";
+      if (multiBoard) {
+        multiBoard.style.display = "none";
+        multiBoard.dataset.renderKey = "";
+      }
       if (bullBanner) bullBanner.style.display = "none";
       lastSeenVisitKey = null;
       initialized = false;
@@ -97,7 +108,99 @@ App.initSpectator = function() {
     }
     App.currentVisitKey = state.activeVisitKey || `${state.id}_L${state.currentLegIndex || 1}_V${state.currentVisitNumber || 1}`;
     waiting.style.display = "none";
-    board.style.display = "grid";
+
+    const players = App.getMatchPlayers(state);
+    const legs = App.getMatchLegs(state);
+    const statsList = App.getMatchPlayerStats(state);
+    const checkouts = Array.isArray(state.checkouts) ? state.checkouts : [state.p1Checkout, state.p2Checkout];
+    const lastVisits = Array.isArray(state.lastVisits) ? state.lastVisits : [state.p1LastVisit, state.p2LastVisit];
+    const recentVisits = Array.isArray(state.recentVisits) ? state.recentVisits : [state.p1Visits, state.p2Visits];
+
+    if (players.length === 2) {
+      board.style.display = "grid";
+      if (multiBoard) multiBoard.style.display = "none";
+
+      document.getElementById("sp-p1-name").textContent = players[0];
+      document.getElementById("sp-p2-name").textContent = players[1];
+      document.getElementById("sp-p1-legs").textContent = `${legs[0]} / ${state.legsToWin}`;
+      document.getElementById("sp-p2-legs").textContent = `${legs[1]} / ${state.legsToWin}`;
+      document.getElementById("sp-p1-score").textContent = state.scores[0];
+      document.getElementById("sp-p2-score").textContent = state.scores[1];
+
+      document.getElementById("sp-p1-checkout").textContent = state.isBullOffDue
+        ? "🎯 BULL-OFF DECIDING LEG"
+        : (checkouts[0] ? `🎯 ${checkouts[0]}` : "");
+      document.getElementById("sp-p2-checkout").textContent = state.isBullOffDue
+        ? "🎯 BULL-OFF DECIDING LEG"
+        : (checkouts[1] ? `🎯 ${checkouts[1]}` : "");
+
+      document.getElementById("sp-p1-avg").textContent = statsList[0] ? statsList[0].threeDartAvg : "0.00";
+      document.getElementById("sp-p2-avg").textContent = statsList[1] ? statsList[1].threeDartAvg : "0.00";
+
+      document.getElementById("sp-p1-last").textContent = lastVisits[0] ? (lastVisits[0].bust ? "BUST" : lastVisits[0].score) : "-";
+      document.getElementById("sp-p2-last").textContent = lastVisits[1] ? (lastVisits[1].bust ? "BUST" : lastVisits[1].score) : "-";
+
+      if (App.renderVisitHistory) {
+        App.renderVisitHistory(document.getElementById("sp-p1-hist"), recentVisits[0]);
+        App.renderVisitHistory(document.getElementById("sp-p2-hist"), recentVisits[1]);
+      }
+
+      const b1 = document.getElementById("sp-p1-box");
+      const b2 = document.getElementById("sp-p2-box");
+      if (state.currentTurn === 0) {
+        b1.classList.add("active-turn"); b2.classList.remove("active-turn");
+      } else {
+        b2.classList.add("active-turn"); b1.classList.remove("active-turn");
+      }
+    } else if (multiBoard) {
+      board.style.display = "none";
+      multiBoard.style.display = "grid";
+      multiBoard.dataset.playerCount = String(players.length);
+      const rKey = `${state.id}:${players.length}`;
+      if (multiBoard.dataset.renderKey !== rKey) {
+        multiBoard.dataset.renderKey = rKey;
+        multiBoard.innerHTML = "";
+        const frag = document.createDocumentFragment();
+        players.forEach((name, idx) => {
+          const box = document.createElement("div");
+          box.id = `sp-multi-p-${idx}`;
+          box.className = "display-player-box display-multi-box";
+          box.innerHTML = `
+            <div class="display-player-head">
+              <div id="sp-multi-name-${idx}" class="display-name"></div>
+              <div class="display-legs-badge"><span id="sp-multi-legs-${idx}">0</span></div>
+            </div>
+            <div class="display-score-wrap">
+              <div id="sp-multi-score-${idx}" class="display-score">501</div>
+              <div id="sp-multi-checkout-${idx}" class="display-checkout"></div>
+            </div>
+            <div class="card-hist-strip sp-card-hist-strip" id="sp-multi-hist-${idx}"></div>
+            <div class="display-stats-row">
+              <div>3DA <strong id="sp-multi-avg-${idx}">0.00</strong></div>
+              <div>Last <strong id="sp-multi-last-${idx}">-</strong></div>
+            </div>
+          `;
+          frag.appendChild(box);
+        });
+        multiBoard.appendChild(frag);
+      }
+
+      players.forEach((name, idx) => {
+        const box = document.getElementById(`sp-multi-p-${idx}`);
+        if (box) box.classList.toggle("active-turn", state.currentTurn === idx);
+        const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+        setTxt(`sp-multi-name-${idx}`, name);
+        setTxt(`sp-multi-legs-${idx}`, `${legs[idx] ?? 0} / ${state.legsToWin}`);
+        setTxt(`sp-multi-score-${idx}`, state.scores[idx]);
+        setTxt(`sp-multi-checkout-${idx}`, state.isBullOffDue ? "🎯 BULL-OFF DECIDING LEG" : (checkouts[idx] ? `🎯 ${checkouts[idx]}` : ""));
+        setTxt(`sp-multi-avg-${idx}`, statsList[idx] ? statsList[idx].threeDartAvg : "0.00");
+        const lv = lastVisits[idx];
+        setTxt(`sp-multi-last-${idx}`, lv ? (lv.bust ? "BUST" : lv.score) : "-");
+        if (App.renderVisitHistory) {
+          App.renderVisitHistory(document.getElementById(`sp-multi-hist-${idx}`), (recentVisits[idx] || []).slice(-5));
+        }
+      });
+    }
 
     const currentVisitKey = state.lastVisit ? (state.lastVisit.id || `${state.id}_${state.historyLength || 0}`) : null;
     if (!initialized) {
@@ -109,22 +212,6 @@ App.initSpectator = function() {
         triggerBustAnimation(state.lastVisit.playerIndex);
       }
     }
-
-    document.getElementById("sp-p1-name").textContent = state.player1;
-    document.getElementById("sp-p2-name").textContent = state.player2;
-    document.getElementById("sp-p1-legs").textContent = `${state.legsP1} / ${state.legsToWin}`;
-    document.getElementById("sp-p2-legs").textContent = `${state.legsP2} / ${state.legsToWin}`;
-    document.getElementById("sp-p1-score").textContent = state.scores[0];
-    document.getElementById("sp-p2-score").textContent = state.scores[1];
-
-    document.getElementById("sp-p1-checkout").textContent = state.p1Checkout ? `🎯 ${state.p1Checkout}` : "";
-    document.getElementById("sp-p2-checkout").textContent = state.p2Checkout ? `🎯 ${state.p2Checkout}` : "";
-
-    document.getElementById("sp-p1-avg").textContent = state.p1Stats ? state.p1Stats.threeDartAvg : "0.00";
-    document.getElementById("sp-p2-avg").textContent = state.p2Stats ? state.p2Stats.threeDartAvg : "0.00";
-
-    document.getElementById("sp-p1-last").textContent = state.p1LastVisit ? (state.p1LastVisit.bust ? "BUST" : state.p1LastVisit.score) : "-";
-    document.getElementById("sp-p2-last").textContent = state.p2LastVisit ? (state.p2LastVisit.bust ? "BUST" : state.p2LastVisit.score) : "-";
 
     if (bullBanner) {
       if (state.bullOffAfterRounds > 0 && !state.isFinished) {
@@ -143,24 +230,6 @@ App.initSpectator = function() {
         bullBanner.style.display = "none";
         bullBanner.classList.remove("urgent");
       }
-    }
-
-    if (state.isBullOffDue) {
-      document.getElementById("sp-p1-checkout").textContent = "🎯 BULL-OFF DECIDING LEG";
-      document.getElementById("sp-p2-checkout").textContent = "🎯 BULL-OFF DECIDING LEG";
-    }
-
-    if (App.renderVisitHistory) {
-      App.renderVisitHistory(document.getElementById("sp-p1-hist"), state.p1Visits);
-      App.renderVisitHistory(document.getElementById("sp-p2-hist"), state.p2Visits);
-    }
-
-    const b1 = document.getElementById("sp-p1-box");
-    const b2 = document.getElementById("sp-p2-box");
-    if (state.currentTurn === 0) {
-      b1.classList.add("active-turn"); b2.classList.remove("active-turn");
-    } else {
-      b2.classList.add("active-turn"); b1.classList.remove("active-turn");
     }
   });
 

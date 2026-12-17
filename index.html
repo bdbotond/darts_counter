@@ -11,7 +11,7 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="css/style.css?v=9">
+  <link rel="stylesheet" href="css/style.css?v=10">
 </head>
 <body>
 
@@ -46,7 +46,7 @@
           <div class="welcome-card">
             <div>
               <h3>🎯 Play Quick Match</h3>
-              <p>1-on-1 darts match counter with live checkout suggestions, fast score entry, stats tracking, and dual-screen broadcast.</p>
+              <p>2+ player darts match counter with live checkout suggestions, fast score entry, stats tracking, and dual-screen broadcast.</p>
             </div>
             <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
               <button class="btn btn-primary btn-lg" id="btn-start-quick-match" style="flex: 1;">Start Match</button>
@@ -84,15 +84,12 @@
       <section id="view-match-setup" style="display: none;">
         <div class="card" style="max-width: 650px; margin: 0 auto;">
           <h2 style="margin-bottom: 1.25rem;">Match Setup</h2>
-          <div class="form-row">
-            <div class="form-group">
-              <label for="setup-p1-name">Player 1 Name</label>
-              <input type="text" id="setup-p1-name" class="form-control" value="Player 1">
+          <div class="form-group">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+              <label style="margin-bottom: 0;">Players (<span id="setup-player-count">2</span>)</label>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-setup-add-player">+ Add Player</button>
             </div>
-            <div class="form-group">
-              <label for="setup-p2-name">Player 2 Name</label>
-              <input type="text" id="setup-p2-name" class="form-control" value="Player 2">
-            </div>
+            <div id="setup-players-list" class="setup-players-list"></div>
           </div>
 
           <div class="form-row">
@@ -166,7 +163,7 @@
           </div>
         </div>
 
-        <div class="scoreboard-grid">
+        <div class="scoreboard-grid" id="scorer-scoreboard-2p">
           <div class="hist-col hist-left" id="scorer-p1-hist" aria-label="Player 1 recent throws"></div>
 
           <!-- Player 1 -->
@@ -201,6 +198,7 @@
 
           <div class="hist-col hist-right" id="scorer-p2-hist" aria-label="Player 2 recent throws"></div>
         </div>
+        <div class="scoreboard-multi-grid" id="scorer-scoreboard-multi" style="display: none;"></div>
 
         <!-- Captured Dart Photos Strip (Scorer) -->
         <div id="scorer-camera-strip" class="live-cam-strip" style="display: none;">
@@ -536,7 +534,7 @@
                   <span class="insp-panel-title">🎯 Live Scoreboard</span>
                   <span id="insp-match-status" class="insp-meta-pill">Waiting for match</span>
                 </div>
-                <div class="insp-score-grid">
+                <div class="insp-score-grid" id="insp-score-grid-2p">
                   <div class="insp-player-box" id="insp-p1-box">
                     <div class="insp-player-head">
                       <span id="insp-p1-name">Player 1</span>
@@ -552,6 +550,7 @@
                     <div class="insp-player-score" id="insp-p2-score">501</div>
                   </div>
                 </div>
+                <div class="insp-score-grid-multi" id="insp-score-grid-multi" style="display: none;"></div>
               </div>
 
               <div class="insp-panel insp-history-card">
@@ -625,6 +624,7 @@
 
       <div class="hist-col hist-right" id="sp-p2-hist" aria-label="Player 2 recent throws"></div>
     </main>
+    <main id="spectator-scoreboard-multi" class="display-main-multi" style="display: none;"></main>
 
     <!-- Captured Dart Photos Strip (Spectator) -->
     <div id="sp-camera-strip" class="live-cam-strip sp-cam-strip" style="display: none;">
@@ -665,7 +665,7 @@
     <!-- Active remote content -->
     <div id="remote-active-content" class="remote-content-wrap" style="display: none;">
       <!-- Compact Scoreboard Header -->
-      <div class="remote-score-header">
+      <div class="remote-score-header" id="remote-score-header-2p">
         <div class="rem-player-box active-turn" id="rem-p1-box" title="Tap to set as starter before throwing">
           <div class="rem-player-name" id="rem-p1-name">Player 1</div>
           <div class="rem-score" id="rem-p1-score">501</div>
@@ -679,6 +679,7 @@
           <div class="rem-checkout" id="rem-p2-checkout"></div>
         </div>
       </div>
+      <div class="remote-score-header-multi" id="remote-score-header-multi" style="display: none;"></div>
 
       <div class="rem-turn-bar">
         <span id="rem-turn-indicator" class="rem-turn-indicator">Player 1's Turn</span>
@@ -804,36 +805,12 @@
 
       <!-- OVERLAY: Bull-Off Decider -->
       <div id="rem-bulloff-overlay" class="rem-overlay" style="display: none;">
-        <div class="rem-overlay-content">
+        <div class="rem-overlay-content" style="max-height: 88vh; overflow-y: auto;">
           <h3 style="color: var(--accent-gold); margin-bottom: 0.5rem;">🎯 ROUND LIMIT BULL-OFF</h3>
           <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 1rem;">Throw for Bullseye to decide leg:</p>
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 1rem;">
-            <div>
-              <div id="rem-bo-p1-name" style="font-weight: 700; margin-bottom: 0.4rem;">P1</div>
-              <div style="display: flex; flex-direction: column; gap: 0.4rem;">
-                <button class="btn btn-secondary btn-sm rem-bo-p1-btn" data-val="0">Miss (0)</button>
-                <button class="btn btn-secondary btn-sm rem-bo-p1-btn" data-val="25">Outer (25)</button>
-                <button class="btn btn-secondary btn-sm rem-bo-p1-btn" data-val="50">Bull (50)</button>
-              </div>
-              <div style="margin-top: 0.4rem; font-size: 0.85rem;">Throw: <strong id="rem-bo-p1-val">-</strong></div>
-            </div>
-            <div>
-              <div id="rem-bo-p2-name" style="font-weight: 700; margin-bottom: 0.4rem;">P2</div>
-              <div style="display: flex; flex-direction: column; gap: 0.4rem;">
-                <button class="btn btn-secondary btn-sm rem-bo-p2-btn" data-val="0">Miss (0)</button>
-                <button class="btn btn-secondary btn-sm rem-bo-p2-btn" data-val="25">Outer (25)</button>
-                <button class="btn btn-secondary btn-sm rem-bo-p2-btn" data-val="50">Bull (50)</button>
-              </div>
-              <div style="margin-top: 0.4rem; font-size: 0.85rem;">Throw: <strong id="rem-bo-p2-val">-</strong></div>
-            </div>
-          </div>
+          <div id="rem-bo-players-grid" class="rem-bo-players-grid"></div>
           <div id="rem-bo-status" style="font-size: 0.9rem; margin-bottom: 1rem; color: var(--accent-gold);"></div>
-          <div style="display: flex; flex-direction: column; gap: 0.5rem;">
-            <button class="btn btn-primary" id="rem-btn-bo-leg-p1">Award Leg: P1</button>
-            <button class="btn btn-primary" id="rem-btn-bo-leg-p2">Award Leg: P2</button>
-            <button class="btn btn-gold btn-sm" id="rem-btn-bo-match-p1">🏆 Award Match: P1</button>
-            <button class="btn btn-gold btn-sm" id="rem-btn-bo-match-p2">🏆 Award Match: P2</button>
-          </div>
+          <div id="rem-bo-actions-row" style="display: flex; flex-direction: column; gap: 0.5rem;"></div>
         </div>
       </div>
 
@@ -1081,16 +1058,11 @@
       </div>
       <div class="modal-body" style="padding: 1.5rem 1rem;">
         <p style="color: var(--text-muted); margin-bottom: 1.5rem; font-size: 0.95rem;">
-          Select who throws first in Leg 1 (starter alternates every leg):
+          Select who throws first in Leg 1 (starter rotates every leg):
         </p>
-        <div style="display: flex; flex-direction: column; gap: 0.85rem;">
-          <button class="btn btn-primary btn-lg" id="btn-starter-p1" style="font-size: 1.15rem; padding: 0.9rem;">
-            Player 1
-          </button>
-          <button class="btn btn-primary btn-lg" id="btn-starter-p2" style="font-size: 1.15rem; padding: 0.9rem;">
-            Player 2
-          </button>
-          <button class="btn btn-gold btn-lg" id="btn-starter-random" style="font-size: 1.05rem; padding: 0.8rem; margin-top: 0.5rem;">
+        <div id="starter-players-list" style="display: flex; flex-direction: column; gap: 0.75rem; max-height: 45vh; overflow-y: auto;"></div>
+        <div style="display: flex; flex-direction: column; margin-top: 0.85rem;">
+          <button class="btn btn-gold btn-lg" id="btn-starter-random" style="font-size: 1.05rem; padding: 0.8rem;">
             🎲 Coin Toss / Random
           </button>
         </div>
@@ -1209,49 +1181,20 @@
 
   <!-- MODAL: Bull-Off Decider -->
   <div id="modal-bull-off" class="modal-overlay" style="display: none;">
-    <div class="modal-content" style="max-width: 620px; text-align: center;">
+    <div class="modal-content" style="max-width: 740px; width: 95%; text-align: center;">
       <div class="modal-header" style="justify-content: center;">
         <h3 style="color: var(--accent-gold); font-size: 1.4rem;">🎯 ROUND LIMIT REACHED - BULL-OFF!</h3>
       </div>
-      <div class="modal-body" style="padding: 1.5rem;">
+      <div class="modal-body" style="padding: 1.5rem; max-height: 80vh; overflow-y: auto;">
         <p style="color: var(--text-muted); margin-bottom: 1.25rem;">
           No checkout after <strong id="bo-rounds-count" style="color: #fff;">15</strong> rounds. Throw for the Bull to decide this leg!
         </p>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; margin-bottom: 1.25rem;">
-          <!-- P1 -->
-          <div style="background: var(--bg-input); padding: 1.2rem; border-radius: 8px; border: 1px solid var(--border);">
-            <h4 id="bo-p1-name" style="font-size: 1.2rem; margin-bottom: 0.75rem;">Player 1</h4>
-            <div style="display: flex; flex-direction: column; gap: 0.5rem;">
-              <button class="btn btn-secondary bo-p1-btn" data-val="0">Miss (0)</button>
-              <button class="btn btn-secondary bo-p1-btn" data-val="25">Outer Bull (25)</button>
-              <button class="btn btn-secondary bo-p1-btn" data-val="50">Bullseye (50)</button>
-            </div>
-            <div style="margin-top: 0.75rem; font-weight: 700; color: var(--accent-gold);">Throw: <span id="bo-p1-val">-</span></div>
-          </div>
-
-          <!-- P2 -->
-          <div style="background: var(--bg-input); padding: 1.2rem; border-radius: 8px; border: 1px solid var(--border);">
-            <h4 id="bo-p2-name" style="font-size: 1.2rem; margin-bottom: 0.75rem;">Player 2</h4>
-            <div style="display: flex; flex-direction: column; gap: 0.5rem;">
-              <button class="btn btn-secondary bo-p2-btn" data-val="0">Miss (0)</button>
-              <button class="btn btn-secondary bo-p2-btn" data-val="25">Outer Bull (25)</button>
-              <button class="btn btn-secondary bo-p2-btn" data-val="50">Bullseye (50)</button>
-            </div>
-            <div style="margin-top: 0.75rem; font-weight: 700; color: var(--accent-gold);">Throw: <span id="bo-p2-val">-</span></div>
-          </div>
-        </div>
+        <div id="bo-players-grid" class="bo-players-grid"></div>
 
         <div id="bo-status-msg" style="min-height: 24px; font-weight: 700; margin-bottom: 1.25rem; font-size: 1.05rem; color: #fff;"></div>
 
-        <div style="display: flex; justify-content: center; gap: 0.75rem; flex-wrap: wrap;">
-          <button class="btn btn-primary" id="btn-bo-award-p1">Award Leg to Player 1</button>
-          <button class="btn btn-primary" id="btn-bo-award-p2">Award Leg to Player 2</button>
-          <button class="btn btn-gold" id="btn-bo-match-p1">🏆 Award Match to Player 1</button>
-          <button class="btn btn-gold" id="btn-bo-match-p2">🏆 Award Match to Player 2</button>
-          <button class="btn btn-secondary" id="btn-bo-reset">Reset Throws</button>
-          <button class="btn btn-secondary" id="btn-bo-exit">Exit Match</button>
-        </div>
+        <div id="bo-actions-row" style="display: flex; justify-content: center; gap: 0.65rem; flex-wrap: wrap;"></div>
       </div>
     </div>
   </div>
@@ -1313,23 +1256,23 @@
 
   <!-- ==================== SCRIPTS ==================== -->
   <!-- Engine Modules -->
-  <script src="js/engine/checkouts.js?v=9"></script>
-  <script src="js/engine/match.js?v=9"></script>
-  <script src="js/engine/tournament.js?v=9"></script>
-  <script src="js/sync.js?v=9"></script>
+  <script src="js/engine/checkouts.js?v=10"></script>
+  <script src="js/engine/match.js?v=10"></script>
+  <script src="js/engine/tournament.js?v=10"></script>
+  <script src="js/sync.js?v=10"></script>
 
   <!-- App Core -->
-  <script src="js/app.js?v=9"></script>
+  <script src="js/app.js?v=10"></script>
 
   <!-- UI Modules -->
-  <script src="js/ui/spectator.js?v=9"></script>
-  <script src="js/ui/scorer.js?v=9"></script>
-  <script src="js/ui/keypad.js?v=9"></script>
-  <script src="js/ui/tournament.js?v=9"></script>
-  <script src="js/ui/modals.js?v=9"></script>
-  <script src="js/ui/remote.js?v=9"></script>
-  <script src="js/ui/camera.js?v=9"></script>
-  <script src="js/ui/inspector.js?v=9"></script>
+  <script src="js/ui/spectator.js?v=10"></script>
+  <script src="js/ui/scorer.js?v=10"></script>
+  <script src="js/ui/keypad.js?v=10"></script>
+  <script src="js/ui/tournament.js?v=10"></script>
+  <script src="js/ui/modals.js?v=10"></script>
+  <script src="js/ui/remote.js?v=10"></script>
+  <script src="js/ui/camera.js?v=10"></script>
+  <script src="js/ui/inspector.js?v=10"></script>
 
   <!-- Bootstrap -->
   <script>

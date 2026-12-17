@@ -1,17 +1,26 @@
 class DartsMatch {
       constructor(config = {}) {
         this.id = config.id || `match_${Date.now()}`;
-        this.player1 = config.player1 || "Player 1";
-        this.player2 = config.player2 || "Player 2";
+        const rawPlayers = Array.isArray(config.players) && config.players.length >= 2
+          ? config.players
+          : [config.player1 || "Player 1", config.player2 || "Player 2"];
+        this.players = rawPlayers.map((name, idx) => {
+          const trimmed = String(name ?? "").trim();
+          return trimmed || `Player ${idx + 1}`;
+        });
+
         this.startingScore = config.startingScore || 501;
         this.legsToWin = config.legsToWin || 3;
         this.doubleOut = config.doubleOut !== false;
         this.trackDoubles = config.trackDoubles !== false;
         this.bullOffAfterRounds = parseInt(config.bullOffAfterRounds, 10) || 0;
-        this.startingPlayer = (config.startingPlayer === 1 || config.startingPlayer === "1") ? 1 : 0;
 
-        this.legsP1 = 0;
-        this.legsP2 = 0;
+        const parsedStarter = parseInt(config.startingPlayer, 10);
+        this.startingPlayer = (!isNaN(parsedStarter) && parsedStarter >= 0 && parsedStarter < this.players.length)
+          ? parsedStarter
+          : 0;
+
+        this.legsWon = new Array(this.players.length).fill(0);
         this.currentLegIndex = 1;
         this.currentTurn = this.startingPlayer;
         this.legs = [];
@@ -22,30 +31,55 @@ class DartsMatch {
         this.initLeg();
       }
 
+      get player1() { return this.players[0]; }
+      set player1(val) { this.players[0] = val; }
+      get player2() { return this.players[1]; }
+      set player2(val) { this.players[1] = val; }
+      get legsP1() { return this.legsWon[0] || 0; }
+      set legsP1(val) { this.legsWon[0] = val; }
+      get legsP2() { return this.legsWon[1] || 0; }
+      set legsP2(val) { this.legsWon[1] = val; }
+
       initLeg() {
-        const legStarter = (this.currentLegIndex % 2 === 1) ? this.startingPlayer : (1 - this.startingPlayer);
+        const n = this.players.length;
+        const legStarter = (this.startingPlayer + this.currentLegIndex - 1) % n;
         this.currentTurn = legStarter;
         this.currentLeg = {
           legIndex: this.currentLegIndex,
           starter: legStarter,
-          scores: [this.startingScore, this.startingScore],
-          visits: [[], []],
+          scores: new Array(n).fill(this.startingScore),
+          visits: Array.from({ length: n }, () => []),
           winner: null
         };
       }
 
       setStartingPlayer(playerIndex) {
         if (this.history.length > 0) return false;
-        this.startingPlayer = playerIndex === 1 ? 1 : 0;
+        const idx = parseInt(playerIndex, 10);
+        if (isNaN(idx) || idx < 0 || idx >= this.players.length) return false;
+        this.startingPlayer = idx;
         this.currentLegIndex = 1;
         this.initLeg();
         return true;
       }
 
+      getTotalLegVisits() {
+        if (!this.currentLeg || !Array.isArray(this.currentLeg.visits)) return 0;
+        return this.currentLeg.visits.reduce((acc, list) => acc + (list ? list.length : 0), 0);
+      }
+
+      isBullOffDue() {
+        return Boolean(
+          this.bullOffAfterRounds > 0 &&
+          !this.isFinished &&
+          this.currentLeg &&
+          this.currentLeg.visits.every(v => v.length >= this.bullOffAfterRounds)
+        );
+      }
+
       getActiveVisitKey() {
         if (!this.currentLeg) return `${this.id}_L1_V1`;
-        const vNum = (this.currentLeg.visits[0] ? this.currentLeg.visits[0].length : 0) +
-                     (this.currentLeg.visits[1] ? this.currentLeg.visits[1].length : 0) + 1;
+        const vNum = this.getTotalLegVisits() + 1;
         return `${this.id}_L${this.currentLegIndex}_V${vNum}`;
       }
 
@@ -58,8 +92,8 @@ class DartsMatch {
         return {
           legIndex: this.currentLeg.legIndex,
           starter: this.currentLeg.starter,
-          scores: [this.currentLeg.scores[0], this.currentLeg.scores[1]],
-          visits: [[...this.currentLeg.visits[0]], [...this.currentLeg.visits[1]]],
+          scores: [...this.currentLeg.scores],
+          visits: this.currentLeg.visits.map(v => [...v]),
           winner: this.currentLeg.winner,
           decidedBy: this.currentLeg.decidedBy || null
         };
@@ -197,8 +231,7 @@ class DartsMatch {
         this.currentLeg.scores[pIdx] = finalScoreLeft;
 
         const activeVisitKey = this.getActiveVisitKey();
-        const visitNumber = (this.currentLeg.visits[0] ? this.currentLeg.visits[0].length : 0) +
-                            (this.currentLeg.visits[1] ? this.currentLeg.visits[1].length : 0) + 1;
+        const visitNumber = this.getTotalLegVisits() + 1;
 
         const visitRecord = {
           id: `v_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
@@ -229,21 +262,18 @@ class DartsMatch {
           visit: visitRecord,
           legWon: isWon,
           matchWon: false,
-          prevLegs: [this.legsP1, this.legsP2]
+          prevLegs: [...this.legsWon]
         };
 
         if (isWon) {
           this.currentLeg.winner = pIdx;
-          if (pIdx === 0) this.legsP1++;
-          else this.legsP2++;
+          this.legsWon[pIdx]++;
 
           this.legs.push(this.cloneCurrentLeg());
 
-          if (this.legsP1 >= this.legsToWin || this.legsP2 >= this.legsToWin) {
+          if (this.legsWon[pIdx] >= this.legsToWin) {
             this.isFinished = true;
-            if (this.legsP1 > this.legsP2) this.winner = this.player1;
-            else if (this.legsP2 > this.legsP1) this.winner = this.player2;
-            else this.winner = "Draw";
+            this.winner = this.players[pIdx];
             historyEntry.matchWon = true;
             visitRecord.matchWon = true;
           } else {
@@ -251,40 +281,38 @@ class DartsMatch {
             this.initLeg();
           }
         } else {
-          this.currentTurn = 1 - this.currentTurn;
+          this.currentTurn = (this.currentTurn + 1) % this.players.length;
         }
 
         this.history.push(historyEntry);
       }
 
       getCurrentRound() {
-        if (!this.currentLeg) return 1;
-        const v1 = this.currentLeg.visits[0].length;
-        const v2 = this.currentLeg.visits[1].length;
-        return Math.min(v1, v2) + 1;
+        if (!this.currentLeg || !this.currentLeg.visits.length) return 1;
+        return Math.min(...this.currentLeg.visits.map(v => v.length)) + 1;
       }
 
       resolveBullOff(winnerIndex, decideEntireMatch = false) {
         if (this.isFinished) return false;
-        this.currentLeg.winner = winnerIndex;
+        const wIdx = parseInt(winnerIndex, 10);
+        if (isNaN(wIdx) || wIdx < 0 || wIdx >= this.players.length) return false;
+
+        this.currentLeg.winner = wIdx;
         this.currentLeg.decidedBy = "bull_off";
-        const prevLegs = [this.legsP1, this.legsP2];
+        const prevLegs = [...this.legsWon];
+        const prevTurn = this.currentTurn;
 
         if (decideEntireMatch) {
-          if (winnerIndex === 0) {
-            this.legsP1 = Math.max(this.legsP1 + 1, this.legsToWin);
-            this.winner = this.player1;
-          } else {
-            this.legsP2 = Math.max(this.legsP2 + 1, this.legsToWin);
-            this.winner = this.player2;
-          }
+          this.legsWon[wIdx] = Math.max(this.legsWon[wIdx] + 1, this.legsToWin);
+          this.winner = this.players[wIdx];
           this.isFinished = true;
           this.legs.push(this.cloneCurrentLeg());
           this.history.push({
             type: "bull_off",
             legIndex: this.currentLegIndex,
-            turn: winnerIndex,
-            winner: winnerIndex,
+            turn: wIdx,
+            prevTurn,
+            winner: wIdx,
             legWon: true,
             matchWon: true,
             prevLegs
@@ -292,18 +320,17 @@ class DartsMatch {
           return { success: true, isFinished: true, winner: this.winner };
         }
 
-        if (winnerIndex === 0) this.legsP1++;
-        else this.legsP2++;
-
+        this.legsWon[wIdx]++;
         this.legs.push(this.cloneCurrentLeg());
 
-        const wonByLegs = (this.legsP1 >= this.legsToWin || this.legsP2 >= this.legsToWin);
+        const wonByLegs = this.legsWon[wIdx] >= this.legsToWin;
 
         const historyEntry = {
           type: "bull_off",
           legIndex: this.currentLegIndex,
-          turn: winnerIndex,
-          winner: winnerIndex,
+          turn: wIdx,
+          prevTurn,
+          winner: wIdx,
           legWon: true,
           matchWon: false,
           prevLegs
@@ -311,12 +338,7 @@ class DartsMatch {
 
         if (wonByLegs) {
           this.isFinished = true;
-          if (this.legsP1 > this.legsP2) this.winner = this.player1;
-          else if (this.legsP2 > this.legsP1) this.winner = this.player2;
-          else {
-            // Bull-off tiebreaker resolves winner
-            this.winner = winnerIndex === 0 ? this.player1 : this.player2;
-          }
+          this.winner = this.players[wIdx];
           historyEntry.matchWon = true;
         } else {
           this.currentLegIndex++;
@@ -339,32 +361,28 @@ class DartsMatch {
 
         if (lastAction.type === "bull_off") {
           const restoredLeg = this.legs.pop();
-          if (lastAction.prevLegs) {
-            this.legsP1 = lastAction.prevLegs[0];
-            this.legsP2 = lastAction.prevLegs[1];
-          } else {
-            if (lastAction.winner === 0) this.legsP1--;
-            else this.legsP2--;
+          if (Array.isArray(lastAction.prevLegs)) {
+            this.legsWon = [...lastAction.prevLegs];
+          } else if (typeof lastAction.winner === "number" && this.legsWon[lastAction.winner] > 0) {
+            this.legsWon[lastAction.winner]--;
           }
 
           this.currentLegIndex = restoredLeg.legIndex;
           this.currentLeg = restoredLeg;
           this.currentLeg.winner = null;
           this.currentLeg.decidedBy = null;
-          const v1 = this.currentLeg.visits[0].length;
-          const v2 = this.currentLeg.visits[1].length;
-          this.currentTurn = (v1 === v2) ? this.currentLeg.starter : (v1 > v2 ? 1 : 0);
+          this.currentTurn = typeof lastAction.prevTurn === "number"
+            ? lastAction.prevTurn
+            : (this.currentLeg.starter + this.getTotalLegVisits()) % this.players.length;
           return true;
         }
 
         if (lastAction.legWon) {
           const restoredLeg = this.legs.pop();
-          if (lastAction.prevLegs) {
-            this.legsP1 = lastAction.prevLegs[0];
-            this.legsP2 = lastAction.prevLegs[1];
-          } else {
-            if (lastAction.turn === 0) this.legsP1--;
-            else this.legsP2--;
+          if (Array.isArray(lastAction.prevLegs)) {
+            this.legsWon = [...lastAction.prevLegs];
+          } else if (typeof lastAction.turn === "number" && this.legsWon[lastAction.turn] > 0) {
+            this.legsWon[lastAction.turn]--;
           }
 
           this.currentLegIndex = restoredLeg.legIndex;
@@ -383,7 +401,7 @@ class DartsMatch {
       }
 
       getPlayerStats(pIdx) {
-        const name = pIdx === 0 ? this.player1 : this.player2;
+        const name = this.players[pIdx] || `Player ${pIdx + 1}`;
         let totalScore = 0, totalDarts = 0, doubleAttempts = 0, doubleHits = 0;
         let count180 = 0, count140 = 0, count100 = 0, count60 = 0, highestCheckout = 0;
         let first9Score = 0, first9Darts = 0, highestVisit = 0, bestLegDarts = 0, bustCount = 0, visitsCount = 0;
@@ -426,11 +444,13 @@ class DartsMatch {
         const threeDartAvg = totalDarts > 0 ? (totalScore / totalDarts) * 3 : 0;
         const first9Avg = first9Darts > 0 ? (first9Score / first9Darts) * 3 : 0;
         const checkoutPct = doubleAttempts > 0 ? (doubleHits / doubleAttempts) * 100 : 0;
+        const legsWon = this.legsWon[pIdx] || 0;
+        const legsLost = this.legsWon.reduce((acc, w, idx) => acc + (idx === pIdx ? 0 : w), 0);
 
         return {
           name,
-          legsWon: pIdx === 0 ? this.legsP1 : this.legsP2,
-          legsLost: pIdx === 0 ? this.legsP2 : this.legsP1,
+          legsWon,
+          legsLost,
           threeDartAvg: Number(threeDartAvg.toFixed(2)),
           first9Avg: Number(first9Avg.toFixed(2)),
           doubleAttempts,
@@ -450,14 +470,15 @@ class DartsMatch {
         const allLegs = [...this.legs];
         if (!this.isFinished && this.currentLeg) allLegs.push(this.currentLeg);
         const throwsList = [];
+        const n = this.players.length;
         allLegs.forEach((leg, idx) => {
           const legIndex = leg.legIndex || (idx + 1);
-          [0, 1].forEach(pIdx => {
-            const pName = pIdx === 0 ? this.player1 : this.player2;
+          for (let pIdx = 0; pIdx < n; pIdx++) {
+            const pName = this.players[pIdx];
             (leg.visits[pIdx] || []).forEach((v, vIdx) => {
               throwsList.push({
                 legIndex,
-                visitNumber: v.visitNumber || (vIdx * 2 + pIdx + 1),
+                visitNumber: v.visitNumber || (vIdx * n + pIdx + 1),
                 playerIndex: pIdx,
                 player: pName,
                 score: v.bust ? 0 : (v.score || 0),
@@ -474,14 +495,14 @@ class DartsMatch {
                   : null
               });
             });
-          });
+          }
         });
         throwsList.sort((a, b) => (a.legIndex - b.legIndex) || (a.visitNumber - b.visitNumber));
         return throwsList;
       }
 
       getLastPlayerVisit(pIdx) {
-        if (this.currentLeg && this.currentLeg.visits[pIdx].length > 0) {
+        if (this.currentLeg && this.currentLeg.visits[pIdx] && this.currentLeg.visits[pIdx].length > 0) {
           return this.currentLeg.visits[pIdx][this.currentLeg.visits[pIdx].length - 1];
         }
         for (let i = this.legs.length - 1; i >= 0; i--) {
@@ -503,43 +524,55 @@ class DartsMatch {
       }
 
       getStatePayload() {
+        const checkouts = this.players.map((_, i) => this.getSuggestedCheckout(i));
+        const playerStats = this.players.map((_, i) => this.getPlayerStats(i));
+        const lastVisits = this.players.map((_, i) => this.getLastPlayerVisit(i));
+        const recentVisits = this.players.map((_, i) => this.getRecentVisits(i));
+        const minVisits = this.currentLeg && this.currentLeg.visits.length
+          ? Math.min(...this.currentLeg.visits.map(v => v.length))
+          : 0;
+
         return {
           id: this.id,
-          player1: this.player1,
-          player2: this.player2,
+          players: [...this.players],
+          player1: this.players[0],
+          player2: this.players[1],
           startingScore: this.startingScore,
           startingPlayer: this.startingPlayer,
           legStarter: this.currentLeg ? this.currentLeg.starter : this.startingPlayer,
-          legsP1: this.legsP1,
-          legsP2: this.legsP2,
+          legsWon: [...this.legsWon],
+          legsP1: this.legsWon[0] || 0,
+          legsP2: this.legsWon[1] || 0,
           legsToWin: this.legsToWin,
           doubleOut: this.doubleOut,
           trackDoubles: this.trackDoubles,
           currentTurn: this.currentTurn,
           currentLegIndex: this.currentLegIndex,
           activeVisitKey: this.getActiveVisitKey(),
-          currentVisitNumber: this.currentLeg ? ((this.currentLeg.visits[0] ? this.currentLeg.visits[0].length : 0) + (this.currentLeg.visits[1] ? this.currentLeg.visits[1].length : 0) + 1) : 1,
+          currentVisitNumber: this.currentLeg ? (this.getTotalLegVisits() + 1) : 1,
           scores: [...this.currentLeg.scores],
-          p1Checkout: this.getSuggestedCheckout(0),
-          p2Checkout: this.getSuggestedCheckout(1),
-          p1Stats: this.getPlayerStats(0),
-          p2Stats: this.getPlayerStats(1),
+          checkouts,
+          p1Checkout: checkouts[0] || "",
+          p2Checkout: checkouts[1] || "",
+          playerStats,
+          p1Stats: playerStats[0],
+          p2Stats: playerStats[1],
           isFinished: this.isFinished,
           winner: this.winner,
           bullOffAfterRounds: this.bullOffAfterRounds,
           currentRound: this.getCurrentRound(),
           roundsRemaining: this.bullOffAfterRounds > 0
-            ? Math.max(0, this.bullOffAfterRounds - Math.min(this.currentLeg.visits[0].length, this.currentLeg.visits[1].length))
+            ? Math.max(0, this.bullOffAfterRounds - minVisits)
             : 0,
-          isBullOffDue: (this.bullOffAfterRounds > 0 && !this.isFinished &&
-                         this.currentLeg.visits[0].length >= this.bullOffAfterRounds &&
-                         this.currentLeg.visits[1].length >= this.bullOffAfterRounds),
+          isBullOffDue: this.isBullOffDue(),
           historyLength: this.history.length,
           lastVisit: this.history.length > 0 ? this.history[this.history.length - 1].visit : null,
-          p1LastVisit: this.getLastPlayerVisit(0),
-          p2LastVisit: this.getLastPlayerVisit(1),
-          p1Visits: this.getRecentVisits(0),
-          p2Visits: this.getRecentVisits(1)
+          lastVisits,
+          p1LastVisit: lastVisits[0] || null,
+          p2LastVisit: lastVisits[1] || null,
+          recentVisits,
+          p1Visits: recentVisits[0] || [],
+          p2Visits: recentVisits[1] || []
         };
       }
     }

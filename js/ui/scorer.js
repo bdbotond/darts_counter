@@ -36,31 +36,87 @@ App.renderScorer = function() {
   const match = App.activeMatch;
   if (!match) return;
   const state = match.getStatePayload();
+  const players = App.getMatchPlayers(state);
+  const legs = App.getMatchLegs(state);
+  const statsList = App.getMatchPlayerStats(state);
+  const checkouts = Array.isArray(state.checkouts) ? state.checkouts : [state.p1Checkout, state.p2Checkout];
+  const recentVisits = Array.isArray(state.recentVisits) ? state.recentVisits : [state.p1Visits, state.p2Visits];
 
-  const p1Box = document.getElementById("scorer-p1-box");
-  document.getElementById("scorer-p1-name").textContent = state.player1;
-  document.getElementById("scorer-p1-legs").textContent = state.legsP1;
-  document.getElementById("scorer-legs-target-p1").textContent = state.legsToWin;
-  document.getElementById("scorer-p1-score").textContent = state.scores[0];
-  document.getElementById("scorer-p1-checkout").textContent = state.p1Checkout ? `🎯 ${state.p1Checkout}` : "";
-  document.getElementById("scorer-p1-avg").textContent = state.p1Stats.threeDartAvg;
-  document.getElementById("scorer-p1-darts").textContent = state.p1Stats.totalDarts;
-  document.getElementById("scorer-p1-dbl").textContent = `${state.p1Stats.checkoutPct}%`;
+  const grid2p = document.getElementById("scorer-scoreboard-2p");
+  const gridMulti = document.getElementById("scorer-scoreboard-multi");
 
-  const p2Box = document.getElementById("scorer-p2-box");
-  document.getElementById("scorer-p2-name").textContent = state.player2;
-  document.getElementById("scorer-p2-legs").textContent = state.legsP2;
-  document.getElementById("scorer-legs-target-p2").textContent = state.legsToWin;
-  document.getElementById("scorer-p2-score").textContent = state.scores[1];
-  document.getElementById("scorer-p2-checkout").textContent = state.p2Checkout ? `🎯 ${state.p2Checkout}` : "";
-  document.getElementById("scorer-p2-avg").textContent = state.p2Stats.threeDartAvg;
-  document.getElementById("scorer-p2-darts").textContent = state.p2Stats.totalDarts;
-  document.getElementById("scorer-p2-dbl").textContent = `${state.p2Stats.checkoutPct}%`;
+  if (players.length === 2) {
+    if (grid2p) grid2p.style.display = "";
+    if (gridMulti) gridMulti.style.display = "none";
 
-  if (state.currentTurn === 0) {
-    p1Box.classList.add("active-turn"); p2Box.classList.remove("active-turn");
+    const p1Box = document.getElementById("scorer-p1-box");
+    document.getElementById("scorer-p1-name").textContent = players[0];
+    document.getElementById("scorer-p1-legs").textContent = legs[0];
+    document.getElementById("scorer-legs-target-p1").textContent = state.legsToWin;
+    document.getElementById("scorer-p1-score").textContent = state.scores[0];
+    document.getElementById("scorer-p1-checkout").textContent = checkouts[0] ? `🎯 ${checkouts[0]}` : "";
+    document.getElementById("scorer-p1-avg").textContent = statsList[0].threeDartAvg;
+    document.getElementById("scorer-p1-darts").textContent = statsList[0].totalDarts;
+    document.getElementById("scorer-p1-dbl").textContent = `${statsList[0].checkoutPct}%`;
+
+    const p2Box = document.getElementById("scorer-p2-box");
+    document.getElementById("scorer-p2-name").textContent = players[1];
+    document.getElementById("scorer-p2-legs").textContent = legs[1];
+    document.getElementById("scorer-legs-target-p2").textContent = state.legsToWin;
+    document.getElementById("scorer-p2-score").textContent = state.scores[1];
+    document.getElementById("scorer-p2-checkout").textContent = checkouts[1] ? `🎯 ${checkouts[1]}` : "";
+    document.getElementById("scorer-p2-avg").textContent = statsList[1].threeDartAvg;
+    document.getElementById("scorer-p2-darts").textContent = statsList[1].totalDarts;
+    document.getElementById("scorer-p2-dbl").textContent = `${statsList[1].checkoutPct}%`;
+
+    if (state.currentTurn === 0) {
+      p1Box.classList.add("active-turn"); p2Box.classList.remove("active-turn");
+    } else {
+      p2Box.classList.add("active-turn"); p1Box.classList.remove("active-turn");
+    }
+
+    App.renderVisitHistory(document.getElementById("scorer-p1-hist"), recentVisits[0]);
+    App.renderVisitHistory(document.getElementById("scorer-p2-hist"), recentVisits[1]);
   } else {
-    p2Box.classList.add("active-turn"); p1Box.classList.remove("active-turn");
+    if (grid2p) grid2p.style.display = "none";
+    if (gridMulti) {
+      gridMulti.style.display = "grid";
+      gridMulti.dataset.playerCount = String(players.length);
+      gridMulti.innerHTML = "";
+      const frag = document.createDocumentFragment();
+      players.forEach((name, idx) => {
+        const st = statsList[idx] || {};
+        const co = checkouts[idx] || "";
+        const box = document.createElement("div");
+        box.className = "player-box multi-player-box" + (state.currentTurn === idx ? " active-turn" : "");
+        box.id = `scorer-multi-p-${idx}`;
+        box.title = state.historyLength === 0 ? "Click to set as starting player" : "";
+        box.innerHTML = `
+          <div class="player-head">
+            <div class="player-name">${App.escapeHtml(name)}</div>
+            <div class="player-legs">Legs <span>${legs[idx] ?? 0}</span>/<span>${state.legsToWin}</span></div>
+          </div>
+          <div class="score-display">${state.scores[idx]}</div>
+          <div class="checkout-box">${co ? `🎯 ${App.escapeHtml(co)}` : ""}</div>
+          <div class="card-hist-strip" id="scorer-multi-hist-${idx}"></div>
+          <div class="player-stats-mini">
+            <div>Avg <strong>${st.threeDartAvg || 0}</strong></div>
+            <div>Darts <strong>${st.totalDarts || 0}</strong></div>
+            <div>Dbl <strong>${st.checkoutPct || 0}%</strong></div>
+          </div>
+        `;
+        box.addEventListener("click", () => {
+          if (App.activeMatch && App.activeMatch.setStartingPlayer(idx)) {
+            if (App.updateMatchInfoBadge) App.updateMatchInfoBadge(App.activeMatch);
+            App.renderScorer();
+          }
+        });
+        const histEl = box.querySelector(".card-hist-strip");
+        App.renderVisitHistory(histEl, (recentVisits[idx] || []).slice(-5));
+        frag.appendChild(box);
+      });
+      gridMulti.appendChild(frag);
+    }
   }
 
   const roundBadge = document.getElementById("scorer-round-badge");
@@ -91,9 +147,6 @@ App.renderScorer = function() {
     doublePrompt.style.display = "none";
   }
 
-  App.renderVisitHistory(document.getElementById("scorer-p1-hist"), state.p1Visits);
-  App.renderVisitHistory(document.getElementById("scorer-p2-hist"), state.p2Visits);
-
   if (App.renderInspectorScore) App.renderInspectorScore(state);
   if (App.sync) App.sync.broadcast(state);
   if (state.isFinished) App.handleMatchFinish(state);
@@ -105,8 +158,7 @@ App.renderMatchLinePlot = function(containerEl, matchData) {
   if (!containerEl) return;
   const esc = App.escapeHtml;
   const throwsAll = Array.isArray(matchData && matchData.throws) ? matchData.throws : [];
-  const p1Name = (matchData && matchData.player1) || "Player 1";
-  const p2Name = (matchData && matchData.player2) || "Player 2";
+  const players = App.getMatchPlayers(matchData);
   const startingScore = (matchData && matchData.startingScore) || 501;
   const FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
@@ -117,15 +169,16 @@ App.renderMatchLinePlot = function(containerEl, matchData) {
 
   const getPalette = () => {
     const isLight = Boolean(document.documentElement && document.documentElement.dataset && document.documentElement.dataset.theme === "light");
+    const colors = App.getPlayerColors(players.length, isLight);
     return isLight
       ? {
-          c1: "#d93025", c2: "#1f8a3b", bust: "#d93025",
+          colors, bust: "#d93025",
           bg: "#f4faf5", grid: "rgba(19,36,24,0.11)", divider: "rgba(19,36,24,0.24)",
           tick: "#4b6653", axis: "#4b6653", dotStroke: "#ffffff",
           zone140: "rgba(217,48,37,0.08)", zone100: "rgba(31,138,59,0.08)"
         }
       : {
-          c1: "#f2b84b", c2: "#3fb68b", bust: "#f85149",
+          colors, bust: "#f85149",
           bg: "rgba(255,255,255,0.025)", grid: "rgba(255,255,255,0.08)", divider: "rgba(255,255,255,0.22)",
           tick: "#8b949e", axis: "#6e7681", dotStroke: "#0d1117",
           zone140: "rgba(242,184,75,0.07)", zone100: "rgba(63,182,139,0.05)"
@@ -269,27 +322,29 @@ App.renderMatchLinePlot = function(containerEl, matchData) {
 
   function render() {
     const pal = getPalette();
-    const C1 = pal.c1, C2 = pal.c2;
     const filtered = selectedLeg === "all" ? throwsAll : throwsAll.filter(t => t.legIndex === selectedLeg);
-    const p1Pts = [], p2Pts = [], p1Rem = [], p2Rem = [], legDividers = [];
-    let c1 = 0, c2 = 0, lastLegSeen = null;
+    const ptsByP = players.map(() => []);
+    const remByP = players.map(() => []);
+    const counts = new Array(players.length).fill(0);
+    const legDividers = [];
+    let lastLegSeen = null;
 
     filtered.forEach(t => {
       const detail = Array.isArray(t.dartBreakdown) ? t.dartBreakdown.map(d => d.label).join(", ") : "";
-      const isP1 = t.playerIndex === 0;
-      if (isP1) c1++; else c2++;
+      const pIdx = (typeof t.playerIndex === "number" && t.playerIndex >= 0 && t.playerIndex < players.length) ? t.playerIndex : 0;
+      counts[pIdx]++;
       if (selectedLeg === "all" && lastLegSeen !== null && t.legIndex !== lastLegSeen &&
           !legDividers.some(d => d.leg === t.legIndex)) {
-        legDividers.push({ x: Math.max(c1, c2), leg: t.legIndex });
+        legDividers.push({ x: Math.max(...counts), leg: t.legIndex });
       }
-      const x = isP1 ? c1 : c2;
-      const base = { x, score: t.score, left: t.scoreLeft, bust: t.bust, legIndex: t.legIndex, legWon: t.legWon, player: isP1 ? p1Name : p2Name, detail };
-      (isP1 ? p1Pts : p2Pts).push({ ...base, y: t.score });
-      (isP1 ? p1Rem : p2Rem).push({ ...base, y: t.scoreLeft });
+      const x = counts[pIdx];
+      const base = { x, score: t.score, left: t.scoreLeft, bust: t.bust, legIndex: t.legIndex, legWon: t.legWon, player: players[pIdx], detail };
+      ptsByP[pIdx].push({ ...base, y: t.score });
+      remByP[pIdx].push({ ...base, y: t.scoreLeft });
       lastLegSeen = t.legIndex;
     });
 
-    const xMax = Math.max(1, c1, c2);
+    const xMax = Math.max(1, ...counts);
     const remTicks = [0, 0.25, 0.5, 0.75, 1].map(f => Math.round(startingScore * f));
     const stat = (pts) => {
       const ok = pts.filter(p => !p.bust);
@@ -297,10 +352,13 @@ App.renderMatchLinePlot = function(containerEl, matchData) {
       const best = ok.reduce((m, p) => Math.max(m, p.y), 0);
       return { avg: avg.toFixed(1), best, busts: pts.length - ok.length };
     };
-    const a1 = stat(p1Pts), a2 = stat(p2Pts);
     const chip = (name, color, s) => `<span class="lineplot-chip" style="border-color:${color}55;">
         <i style="background:${color};"></i><b>${esc(name)}</b>
         <em>avg ${s.avg}/visit</em><em>best ${s.best}</em>${s.busts ? `<em class="bust">${s.busts} bust</em>` : ""}</span>`;
+    const legendHtml = players.map((name, i) => chip(name, pal.colors[i], stat(ptsByP[i]))).join("");
+    const seriesPts = players.map((_, i) => ({ color: pal.colors[i], points: ptsByP[i] }));
+    const seriesRem = players.map((_, i) => ({ color: pal.colors[i], points: remByP[i] }));
+
     const legFilterHtml = legNums.length > 1
       ? `<div class="lineplot-leg-filter">
           <button type="button" class="btn btn-sm ${selectedLeg === "all" ? "btn-gold" : "btn-secondary"}" data-leg="all">All legs</button>
@@ -309,12 +367,12 @@ App.renderMatchLinePlot = function(containerEl, matchData) {
 
     containerEl.innerHTML = `
       <div class="lineplot-header">
-        <div class="lineplot-legend">${chip(p1Name, C1, a1)}${chip(p2Name, C2, a2)}</div>
+        <div class="lineplot-legend">${legendHtml}</div>
         ${legFilterHtml}
       </div>
       <div class="lineplot-grid">
-        ${buildSvg("Points scored per visit", "points", 180, [0, 60, 100, 140, 180], [{ color: C1, points: p1Pts }, { color: C2, points: p2Pts }], xMax, legDividers, pal)}
-        ${buildSvg("Score remaining (countdown)", "remaining", startingScore, remTicks, [{ color: C1, points: p1Rem }, { color: C2, points: p2Rem }], xMax, legDividers, pal)}
+        ${buildSvg("Points scored per visit", "points", 180, [0, 60, 100, 140, 180], seriesPts, xMax, legDividers, pal)}
+        ${buildSvg("Score remaining (countdown)", "remaining", startingScore, remTicks, seriesRem, xMax, legDividers, pal)}
       </div>
       <div class="lineplot-note">Dashed line = visit average &middot; &times; = bust &middot; ringed dot = 180 &middot; hover points for details</div>`;
 
@@ -357,24 +415,29 @@ App.buildMatchCSV = function(matchData) {
     const s = String(v ?? "");
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const p1 = matchData.player1 || "Player 1";
-  const p2 = matchData.player2 || "Player 2";
-  const s1 = matchData.p1Stats || {};
-  const s2 = matchData.p2Stats || {};
+  const players = App.getMatchPlayers(matchData);
+  const legs = App.getMatchLegs(matchData);
+  const statsList = App.getMatchPlayerStats(matchData);
   const throwsList = Array.isArray(matchData.throws) ? matchData.throws : [];
   const ts = matchData.timestamp ? new Date(matchData.timestamp).toISOString() : new Date().toISOString();
 
   const lines = [
-    ["Match", `${p1} vs ${p2}`, "Score", `${matchData.legsP1 ?? 0} - ${matchData.legsP2 ?? 0}`, "Winner", matchData.winner || "", "Rules", `${matchData.startingScore || 501} ${matchData.doubleOut !== false ? "Double Out" : "Single Out"}`, "Played At", ts].map(esc).join(","),
+    ["Match", players.join(" vs "), "Score", legs.join(" - "), "Winner", matchData.winner || "", "Rules", `${matchData.startingScore || 501} ${matchData.doubleOut !== false ? "Double Out" : "Single Out"}`, "Played At", ts].map(esc).join(","),
     "",
     "=== MATCH STATS ===",
-    ["Player", "Legs Won", "Legs Lost", "3-Dart Avg", "First-9 Avg", "Checkout %", "Doubles Hit", "Doubles Attempted", "180s", "140+", "100+", "60+", "Highest Visit", "Highest Checkout", "Best Leg (Darts)", "Busts", "Total Score", "Total Darts"].map(esc).join(","),
-    [p1, matchData.legsP1 ?? s1.legsWon ?? 0, matchData.legsP2 ?? s1.legsLost ?? 0, s1.threeDartAvg || 0, s1.first9Avg || 0, `${s1.checkoutPct || 0}%`, s1.doubleHits || 0, s1.doubleAttempts || 0, s1.count180 || 0, s1.count140 || 0, s1.count100 || 0, s1.count60 || 0, s1.highestVisit || 0, s1.highestCheckout || 0, s1.bestLegDarts || "-", s1.bustCount || 0, s1.totalScore || 0, s1.totalDarts || 0].map(esc).join(","),
-    [p2, matchData.legsP2 ?? s2.legsWon ?? 0, matchData.legsP1 ?? s2.legsLost ?? 0, s2.threeDartAvg || 0, s2.first9Avg || 0, `${s2.checkoutPct || 0}%`, s2.doubleHits || 0, s2.doubleAttempts || 0, s2.count180 || 0, s2.count140 || 0, s2.count100 || 0, s2.count60 || 0, s2.highestVisit || 0, s2.highestCheckout || 0, s2.bestLegDarts || "-", s2.bustCount || 0, s2.totalScore || 0, s2.totalDarts || 0].map(esc).join(","),
+    ["Player", "Legs Won", "Legs Lost", "3-Dart Avg", "First-9 Avg", "Checkout %", "Doubles Hit", "Doubles Attempted", "180s", "140+", "100+", "60+", "Highest Visit", "Highest Checkout", "Best Leg (Darts)", "Busts", "Total Score", "Total Darts"].map(esc).join(",")
+  ];
+  players.forEach((p, idx) => {
+    const s = statsList[idx] || {};
+    const won = legs[idx] ?? s.legsWon ?? 0;
+    const lost = typeof s.legsLost === "number" ? s.legsLost : legs.reduce((acc, w, i) => acc + (i === idx ? 0 : (w || 0)), 0);
+    lines.push([p, won, lost, s.threeDartAvg || 0, s.first9Avg || 0, `${s.checkoutPct || 0}%`, s.doubleHits || 0, s.doubleAttempts || 0, s.count180 || 0, s.count140 || 0, s.count100 || 0, s.count60 || 0, s.highestVisit || 0, s.highestCheckout || 0, s.bestLegDarts || "-", s.bustCount || 0, s.totalScore || 0, s.totalDarts || 0].map(esc).join(","));
+  });
+  lines.push(
     "",
     "=== THROWS ===",
     ["Leg", "Visit #", "Player", "Score", "Score Before", "Remaining", "Darts", "Doubles Attempted", "Double Hit", "Bust", "Leg Won", "Dart Breakdown"].map(esc).join(",")
-  ];
+  );
   throwsList.forEach(t => {
     const detail = Array.isArray(t.dartBreakdown) ? t.dartBreakdown.map(d => d.label).join(" ") : "";
     lines.push([t.legIndex, t.visitNumber, t.player, t.score, t.scoreBefore, t.scoreLeft, t.dartsCount, t.doubleAttempts || 0, t.doubleHit || 0, t.bust ? "YES" : "NO", t.legWon ? "YES" : "NO", detail].map(esc).join(","));
@@ -384,7 +447,9 @@ App.buildMatchCSV = function(matchData) {
 
 App.getMatchFileStem = function(matchData) {
   const clean = (s) => String(s || "player").trim().replace(/[^a-zA-Z0-9_-]+/g, "_");
-  return `${clean(matchData.player1)}_vs_${clean(matchData.player2)}`;
+  const players = App.getMatchPlayers(matchData);
+  if (players.length === 2) return `${clean(players[0])}_vs_${clean(players[1])}`;
+  return `${players.length}p_${players.slice(0, 3).map(clean).join("_")}`;
 };
 
 App.downloadMatchCSV = function(matchData) {
@@ -420,25 +485,23 @@ App.downloadPlotPNG = function(containerEl, matchData) {
   ctx.fillStyle = isLight ? "#f2faf4" : "#0d1117";
   ctx.fillRect(0, 0, totalW, totalH);
 
-  const p1 = (matchData && matchData.player1) || "Player 1";
-  const p2 = (matchData && matchData.player2) || "Player 2";
-  const scoreStr = (matchData && typeof matchData.legsP1 === "number") ? ` (${matchData.legsP1} - ${matchData.legsP2})` : "";
+  const players = App.getMatchPlayers(matchData);
+  const colors = App.getPlayerColors(players.length, isLight);
   ctx.fillStyle = isLight ? "#132418" : "#f0f6fc";
   ctx.font = "bold 15px system-ui, -apple-system, sans-serif";
-  ctx.fillText(`${p1} vs ${p2}${scoreStr}`, pad, 24);
+  ctx.fillText(App.formatMatchScoreSummary(matchData), pad, 24);
 
-  ctx.fillStyle = isLight ? "#d93025" : "#f2b84b";
-  ctx.beginPath(); ctx.arc(pad + 6, 40, 5, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = isLight ? "#132418" : "#c9d1d9";
+  let curX = pad;
   ctx.font = "12px system-ui, -apple-system, sans-serif";
-  ctx.fillText(p1, pad + 16, 44);
-  const p1Width = ctx.measureText(p1).width;
-
-  const p2X = pad + 32 + p1Width;
-  ctx.fillStyle = isLight ? "#1f8a3b" : "#3fb68b";
-  ctx.beginPath(); ctx.arc(p2X + 6, 40, 5, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = isLight ? "#132418" : "#c9d1d9";
-  ctx.fillText(p2, p2X + 16, 44);
+  players.forEach((name, idx) => {
+    const labelW = ctx.measureText(name).width;
+    if (curX + 22 + labelW > totalW - pad) return;
+    ctx.fillStyle = colors[idx];
+    ctx.beginPath(); ctx.arc(curX + 6, 40, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = isLight ? "#132418" : "#c9d1d9";
+    ctx.fillText(name, curX + 16, 44);
+    curX += 32 + labelW;
+  });
 
   const titles = Array.from(containerEl.querySelectorAll(".lineplot-title")).map(el => el.textContent || "");
   const loadSvg = (svgEl) => new Promise((resolve, reject) => {
@@ -482,21 +545,27 @@ App.saveRecentMatchHistory = function(match) {
   try {
     const key = "darts_recent_matches";
     const list = App.getRecentMatchHistory();
+    const players = App.getMatchPlayers(match);
+    const legsWon = App.getMatchLegs(match);
+    const playerStats = players.map((_, i) => match.getPlayerStats(i));
     const entry = {
       id: match.id,
       matchId: match.id,
       stage: App.currentTournamentMatch ? (App.currentTournamentMatch.stage || "tournament") : "quick",
-      stageName: App.currentTournamentMatch ? (App.currentTournamentMatch.stageName || "Tournament") : "Quick Match",
+      stageName: App.currentTournamentMatch ? (App.currentTournamentMatch.stageName || "Tournament") : (players.length > 2 ? `${players.length}-Player Match` : "Quick Match"),
       timestamp: Date.now(),
-      player1: match.player1,
-      player2: match.player2,
+      players: [...players],
+      player1: players[0],
+      player2: players[1],
       startingScore: match.startingScore,
       doubleOut: match.doubleOut,
-      legsP1: match.legsP1,
-      legsP2: match.legsP2,
+      legsWon: [...legsWon],
+      legsP1: legsWon[0] || 0,
+      legsP2: legsWon[1] || 0,
       winner: match.winner,
-      p1Stats: match.getPlayerStats(0),
-      p2Stats: match.getPlayerStats(1),
+      playerStats,
+      p1Stats: playerStats[0],
+      p2Stats: playerStats[1],
       throws: match.getMatchThrows()
     };
     const next = [entry, ...list.filter(item => item && item.id !== match.id)].slice(0, 30);
@@ -507,30 +576,35 @@ App.saveRecentMatchHistory = function(match) {
 
 App.handleMatchFinish = function(state) {
   const modal = document.getElementById("modal-match-finish");
+  const players = App.getMatchPlayers(state);
+  const legsWon = App.getMatchLegs(state);
+  const statsList = App.getMatchPlayerStats(state);
+
   document.getElementById("modal-winner-name").textContent = `Winner: ${state.winner}`;
-  document.getElementById("modal-match-score-summary").textContent = `${state.player1} ${state.legsP1} - ${state.legsP2} ${state.player2}`;
-  const s1 = state.p1Stats || {};
-  const s2 = state.p2Stats || {};
+  document.getElementById("modal-match-score-summary").textContent = App.formatMatchScoreSummary(state);
   const rowHtml = (name, s) => `
     <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:0.4rem; margin-bottom:0.45rem;">
       <strong>${App.escapeHtml(name)}</strong>
       <span>3DA: <strong>${s.threeDartAvg || 0}</strong> | F9: <strong>${s.first9Avg || 0}</strong> | Dbl: <strong>${s.checkoutPct || 0}%</strong> (${s.doubleHits || 0}/${s.doubleAttempts || 0}) | HiOut: <strong>${s.highestCheckout || "-"}</strong> | Best: <strong>${s.bestLegDarts ? s.bestLegDarts + "d" : "-"}</strong> | 180/140+/100+: <strong>${s.count180 || 0}/${s.count140 || 0}/${s.count100 || 0}</strong></span>
     </div>
   `;
-  document.getElementById("modal-match-stats-details").innerHTML = rowHtml(state.player1, s1) + rowHtml(state.player2, s2);
+  document.getElementById("modal-match-stats-details").innerHTML = players.map((p, i) => rowHtml(p, statsList[i] || {})).join("");
 
   const matchSnapshot = {
     id: state.id,
     timestamp: Date.now(),
-    player1: state.player1,
-    player2: state.player2,
+    players: [...players],
+    player1: players[0],
+    player2: players[1],
     startingScore: state.startingScore,
     doubleOut: state.doubleOut,
-    legsP1: state.legsP1,
-    legsP2: state.legsP2,
+    legsWon: [...legsWon],
+    legsP1: legsWon[0] || 0,
+    legsP2: legsWon[1] || 0,
     winner: state.winner,
-    p1Stats: s1,
-    p2Stats: s2,
+    playerStats: statsList,
+    p1Stats: statsList[0] || {},
+    p2Stats: statsList[1] || {},
     throws: App.activeMatch ? App.activeMatch.getMatchThrows() : []
   };
 
@@ -769,7 +843,7 @@ App.commitVisitToDataset = function(visitRecord, match) {
     matchId: match.id,
     legIndex: visitRecord.legIndex || match.currentLegIndex,
     visitNumber: visitRecord.visitNumber || 1,
-    player: visitRecord.playerIndex === 0 ? match.player1 : match.player2,
+    player: (match.players && match.players[visitRecord.playerIndex]) || (visitRecord.playerIndex === 0 ? match.player1 : match.player2),
     score: visitRecord.score,
     enteredScore: typeof visitRecord.enteredScore === "number" ? visitRecord.enteredScore : visitRecord.score,
     dartsCount: visitRecord.dartsCount || 3,
@@ -884,10 +958,10 @@ App.undoVisitFromDataset = function(visitKey) {
           App.renderScorer();
         }
       } else if (action.type === "BULL_OFF_THROW") {
-        const pClass = action.player === "p1" ? ".bo-p1-btn" : ".bo-p2-btn";
-        document.querySelectorAll(pClass).forEach(b => {
-          if (parseInt(b.dataset.val, 10) === action.val) b.click();
-        });
+        const pIdx = typeof action.playerIndex === "number"
+          ? action.playerIndex
+          : (action.player === "p2" ? 1 : 0);
+        if (App.setBullOffThrow) App.setBullOffThrow(pIdx, action.val);
       } else if (action.type === "BULL_OFF_RESOLVE") {
         App.resolveBullOffWinner(action.winnerIndex, action.decideEntireMatch);
       } else if (action.type === "FINISH_OK") {

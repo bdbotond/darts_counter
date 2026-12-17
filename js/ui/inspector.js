@@ -56,6 +56,8 @@ App.initInspector = function(standalone = false) {
   }
 
   App.renderInspectorScore = function(state) {
+    const grid2p = document.getElementById("insp-score-grid-2p");
+    const gridMulti = document.getElementById("insp-score-grid-multi");
     const p1Box = document.getElementById("insp-p1-box");
     const p2Box = document.getElementById("insp-p2-box");
     const statusEl = document.getElementById("insp-match-status");
@@ -64,6 +66,8 @@ App.initInspector = function(standalone = false) {
       if (standalone) App.currentVisitKey = "";
       if (visitBadge) visitBadge.textContent = "No Active Match";
       if (statusEl) statusEl.textContent = "Waiting for match";
+      if (grid2p) grid2p.style.display = "";
+      if (gridMulti) gridMulti.style.display = "none";
       if (p1Box) p1Box.classList.remove("active-turn");
       if (p2Box) p2Box.classList.remove("active-turn");
       return;
@@ -73,21 +77,46 @@ App.initInspector = function(standalone = false) {
     if (standalone) App.currentVisitKey = vk;
     if (visitBadge) visitBadge.textContent = vk;
 
-    const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
-    setTxt("insp-p1-name", state.player1);
-    setTxt("insp-p2-name", state.player2);
-    setTxt("insp-p1-score", state.scores[0]);
-    setTxt("insp-p2-score", state.scores[1]);
-    setTxt("insp-p1-legs", `${state.legsP1} / ${state.legsToWin}`);
-    setTxt("insp-p2-legs", `${state.legsP2} / ${state.legsToWin}`);
+    const players = App.getMatchPlayers(state);
+    const legs = App.getMatchLegs(state);
+
+    if (players.length === 2) {
+      if (grid2p) grid2p.style.display = "";
+      if (gridMulti) gridMulti.style.display = "none";
+      const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+      setTxt("insp-p1-name", players[0]);
+      setTxt("insp-p2-name", players[1]);
+      setTxt("insp-p1-score", state.scores[0]);
+      setTxt("insp-p2-score", state.scores[1]);
+      setTxt("insp-p1-legs", `${legs[0]} / ${state.legsToWin}`);
+      setTxt("insp-p2-legs", `${legs[1]} / ${state.legsToWin}`);
+      if (p1Box && p2Box) {
+        p1Box.classList.toggle("active-turn", !state.isFinished && state.currentTurn === 0);
+        p2Box.classList.toggle("active-turn", !state.isFinished && state.currentTurn === 1);
+      }
+    } else if (gridMulti) {
+      if (grid2p) grid2p.style.display = "none";
+      gridMulti.style.display = "grid";
+      gridMulti.innerHTML = "";
+      const frag = document.createDocumentFragment();
+      players.forEach((name, idx) => {
+        const box = document.createElement("div");
+        box.className = "insp-player-box" + (!state.isFinished && state.currentTurn === idx ? " active-turn" : "");
+        box.innerHTML = `
+          <div class="insp-player-head">
+            <span>${App.escapeHtml(name)}</span>
+            <span class="insp-player-legs">${legs[idx] ?? 0} / ${state.legsToWin}</span>
+          </div>
+          <div class="insp-player-score">${state.scores[idx]}</div>
+        `;
+        frag.appendChild(box);
+      });
+      gridMulti.appendChild(frag);
+    }
 
     if (statusEl) {
       if (state.isFinished) statusEl.textContent = `🏆 Winner: ${state.winner}`;
-      else statusEl.textContent = `${state.currentTurn === 0 ? state.player1 : state.player2}'s Turn • Leg ${state.currentLegIndex || 1}`;
-    }
-    if (p1Box && p2Box) {
-      p1Box.classList.toggle("active-turn", !state.isFinished && state.currentTurn === 0);
-      p2Box.classList.toggle("active-turn", !state.isFinished && state.currentTurn === 1);
+      else statusEl.textContent = `${players[state.currentTurn] || players[0]}'s Turn • Leg ${state.currentLegIndex || 1}`;
     }
   };
 

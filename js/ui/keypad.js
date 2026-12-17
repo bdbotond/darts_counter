@@ -187,9 +187,7 @@ App.createKeypadController = function(opts) {
 App.submitNumericScore = function(val, isBust = false) {
   const match = App.activeMatch;
   if (!match || match.isFinished) return;
-  if (match.bullOffAfterRounds > 0 &&
-      match.currentLeg.visits[0].length >= match.bullOffAfterRounds &&
-      match.currentLeg.visits[1].length >= match.bullOffAfterRounds) {
+  if (match.isBullOffDue && match.isBullOffDue()) {
     App.openBullOffModal();
     return;
   }
@@ -239,9 +237,7 @@ App.submitNumericScore = function(val, isBust = false) {
     if (dartsSelEl) dartsSelEl.value = "3";
     App.renderScorer();
 
-    const bullDue = match.bullOffAfterRounds > 0 &&
-      match.currentLeg.visits[0].length >= match.bullOffAfterRounds &&
-      match.currentLeg.visits[1].length >= match.bullOffAfterRounds;
+    const bullDue = Boolean(match.isBullOffDue && match.isBullOffDue());
     if (!match.isFinished && !bullDue) {
       numInput.focus();
     } else {
@@ -250,7 +246,7 @@ App.submitNumericScore = function(val, isBust = false) {
   };
 
   if (shouldPrompt && typeof App.openDoubleAttemptsModal === "function") {
-    const playerName = pIdx === 0 ? match.player1 : match.player2;
+    const playerName = (match.players && match.players[pIdx]) || (pIdx === 0 ? match.player1 : match.player2);
     App.openDoubleAttemptsModal({
       player: playerName,
       currentScore,
@@ -288,9 +284,7 @@ App.initKeypad = function() {
     onSubmit: ({ total, dartsCount, doubleAttempts, dartBreakdown }) => {
       const match = App.activeMatch;
       if (!match || match.isFinished) return false;
-      if (match.bullOffAfterRounds > 0 &&
-          match.currentLeg.visits[0].length >= match.bullOffAfterRounds &&
-          match.currentLeg.visits[1].length >= match.bullOffAfterRounds) {
+      if (match.isBullOffDue && match.isBullOffDue()) {
         App.openBullOffModal();
         return false;
       }

@@ -1482,6 +1482,155 @@ def test_wave2_bug_regressions():
         httpd.shutdown()
         httpd.server_close()
 
+def test_multiplayer_match_engine():
+    import subprocess
+    node_test_script = """
+    const fs = require('fs');
+    const window = {};
+    global.window = window;
+    eval(fs.readFileSync('js/engine/checkouts.js', 'utf8'));
+    eval(fs.readFileSync('js/engine/match.js', 'utf8'));
+    eval(fs.readFileSync('js/app.js', 'utf8'));
+    global.App = window.App;
+    eval(fs.readFileSync('js/ui/scorer.js', 'utf8'));
+
+    const DartsMatch = window.DartsMatch;
+
+    // 1. 3-player match: starter selection, cyclic turn order, cyclic leg starter, stats, undo
+    const m3 = new DartsMatch({
+      players: ['Alice', 'Bob', 'Charlie'],
+      startingScore: 100,
+      legsToWin: 2,
+      doubleOut: true,
+      trackDoubles: true,
+      startingPlayer: 1
+    });
+    if (m3.players.length !== 3) throw new Error('Expected 3 players');
+    if (m3.currentTurn !== 1) throw new Error('Expected Bob (1) to start');
+    if (!m3.setStartingPlayer(2)) throw new Error('setStartingPlayer(2) should succeed before throw');
+    if (m3.currentTurn !== 2) throw new Error('Expected Charlie (2) to start after switch');
+
+    // Leg 1: Charlie (2) -> Alice (0) -> Bob (1) -> Charlie (2) checks out
+    m3.recordVisit({ score: 60, dartsCount: 3 }); // Charlie leaves 40
+    if (m3.setStartingPlayer(0)) throw new Error('setStartingPlayer should fail after throw');
+    if (m3.currentTurn !== 0) throw new Error('Expected Alice (0) next');
+    m3.recordVisit({ score: 40, dartsCount: 3 }); // Alice leaves 60
+    if (m3.currentTurn !== 1) throw new Error('Expected Bob (1) next');
+    m3.recordVisit({ score: 26, dartsCount: 3 }); // Bob leaves 74
+    if (m3.currentTurn !== 2) throw new Error('Expected Charlie (2) next');
+    if (m3.getCurrentRound() !== 2) throw new Error('Expected round 2 after all 3 threw once');
+
+    // Charlie checks out 40 in 2 darts (2 double attempts)
+    m3.recordVisit({ score: 40, dartsCount: 2, doubleAttempts: 2 });
+    if (m3.legsWon[2] !== 1) throw new Error('Charlie should have 1 leg');
+    if (m3.currentLegIndex !== 2) throw new Error('Should advance to Leg 2');
+    // Cyclic leg starter: Leg 1 started with 2 -> Leg 2 starts with (2 + 1) % 3 = 0 (Alice)
+    if (m3.currentTurn !== 0 || m3.currentLeg.starter !== 0) {
+      throw new Error(`Leg 2 should start with Alice (0), got ${m3.currentTurn}`);
+    }
+
+    // Undo Leg 1 checkout and verify exact restore
+    if (!m3.undo()) throw new Error('Undo leg win failed');
+    if (m3.legsWon[2] !== 0 || m3.currentLegIndex !== 1 || m3.currentTurn !== 2 || m3.currentLeg.scores[2] !== 40) {
+      throw new Error('Undo did not restore pre-checkout state');
+    }
+
+    // Re-apply Charlie's Leg 1 checkout
+    m3.recordVisit({ score: 40, dartsCount: 2, doubleAttempts: 2 });
+
+    // Leg 2: Alice (0) wins leg -> Leg 3 should start with Bob (1)
+    m3.recordVisit({ score: 60, dartsCount: 3 }); // Alice leaves 40
+    m3.recordVisit({ score: 50, dartsCount: 3 }); // Bob leaves 50
+    m3.recordVisit({ score: 45, dartsCount: 3 }); // Charlie leaves 55
+    m3.recordVisit({ score: 40, dartsCount: 1, doubleAttempts: 1 }); // Alice wins Leg 2
+    if (m3.legsWon[0] !== 1 || m3.legsWon[2] !== 1) throw new Error('Legs should be 1-0-1');
+    if (m3.currentLegIndex !== 3 || m3.currentTurn !== 1 || m3.currentLeg.starter !== 1) {
+      throw new Error(`Leg 3 should start with Bob (1), got ${m3.currentTurn}`);
+    }
+
+    // Leg 3: Bob (1) throws 60, Charlie (2) throws 60, Alice (0) throws 60, Bob (1) misses, Charlie (2) checks out 40 -> Charlie wins match!
+    m3.recordVisit({ score: 60, dartsCount: 3 }); // Bob
+    m3.recordVisit({ score: 60, dartsCount: 3 }); // Charlie
+    m3.recordVisit({ score: 60, dartsCount: 3 }); // Alice
+    m3.recordVisit({ score: 0, dartsCount: 3, bust: true }); // Bob bust
+    m3.recordVisit({ score: 40, dartsCount: 1, doubleAttempts: 1 }); // Charlie wins match!
+
+    if (!m3.isFinished || m3.winner !== 'Charlie') {
+      throw new Error(`Expected Charlie to win match, got isFinished=${m3.isFinished}, winner=${m3.winner}`);
+    }
+
+    const stPayload = m3.getStatePayload();
+    if (stPayload.players.length !== 3 || stPayload.legsWon.join(',') !== '1,0,2') {
+      throw new Error(`Unexpected state payload: ${JSON.stringify(stPayload.legsWon)}`);
+    }
+    if (stPayload.playerStats.length !== 3 || stPayload.checkouts.length !== 3) {
+      throw new Error('State payload missing N-player arrays');
+    }
+
+    const charlieStats = m3.getPlayerStats(2);
+    if (charlieStats.legsWon !== 2 || charlieStats.legsLost !== 1) {
+      throw new Error(`Charlie legsWon/Lost wrong: ${charlieStats.legsWon}/${charlieStats.legsLost}`);
+    }
+    if (charlieStats.doubleHits !== 2 || charlieStats.doubleAttempts !== 3) {
+      throw new Error(`Charlie doubles wrong: ${charlieStats.doubleHits}/${charlieStats.doubleAttempts}`);
+    }
+    const bobStats = m3.getPlayerStats(1);
+    if (bobStats.bustCount !== 1) throw new Error('Bob bustCount should be 1');
+
+    const throwsAll = m3.getMatchThrows();
+    const seenPlayers = new Set(throwsAll.map(t => t.player));
+    if (seenPlayers.size !== 3) throw new Error('getMatchThrows missing players');
+
+    // CSV & Summary checks
+    const summary = App.formatMatchScoreSummary(stPayload);
+    if (!summary.includes('Alice (1)') || !summary.includes('Bob (0)') || !summary.includes('Charlie (2)')) {
+      throw new Error(`Unexpected 3P summary: ${summary}`);
+    }
+    const csv = App.buildMatchCSV({ ...stPayload, throws: throwsAll });
+    if (!csv.includes('Alice vs Bob vs Charlie') || !csv.includes('Charlie,2,1')) {
+      throw new Error('CSV export missing 3-player rows');
+    }
+
+    // 2. 4-player Bull-off trigger only after ALL 4 players finish N rounds, and undo
+    const m4 = new DartsMatch({
+      players: ['P1', 'P2', 'P3', 'P4'],
+      startingScore: 501,
+      legsToWin: 2,
+      bullOffAfterRounds: 2
+    });
+    for (let i = 0; i < 7; i++) {
+      m4.recordVisit({ score: 40, dartsCount: 3 });
+      if (m4.isBullOffDue()) throw new Error(`Bull-off triggered too early at visit ${i + 1}`);
+    }
+    m4.recordVisit({ score: 40, dartsCount: 3 }); // 8th visit completes round 2 for all 4 players
+    if (!m4.isBullOffDue()) throw new Error('Bull-off should trigger after all 4 players finish round 2');
+
+    const boRes = m4.resolveBullOff(3, true); // P4 wins entire match
+    if (!boRes.success || !m4.isFinished || m4.winner !== 'P4' || m4.legsWon[3] !== 2) {
+      throw new Error('4P bull-off resolve failed');
+    }
+    if (!m4.undo()) throw new Error('4P bull-off undo failed');
+    if (m4.isFinished || m4.winner !== null || m4.legsWon[3] !== 0 || !m4.isBullOffDue()) {
+      throw new Error('4P bull-off undo did not restore state');
+    }
+
+    // 3. 5-player match smoke check
+    const m5 = new DartsMatch({
+      players: ['A', 'B', 'C', 'D', 'E'],
+      startingScore: 501,
+      legsToWin: 1
+    });
+    for (let i = 0; i < 5; i++) {
+      if (m5.currentTurn !== i) throw new Error(`5P turn order mismatch at ${i}`);
+      m5.recordVisit({ score: 60, dartsCount: 3 });
+    }
+    if (m5.currentTurn !== 0 || m5.getCurrentRound() !== 2) {
+      throw new Error('5P wrap-around failed');
+    }
+    """
+    res = subprocess.run(["node", "-e", node_test_script], capture_output=True, text=True)
+    assert res.returncode == 0, f"Multiplayer match engine test failed: {res.stderr}"
+
 if __name__ == "__main__":
     test_x01_bust_and_checkout()
     test_impossible_checkout_validation()
@@ -1503,7 +1652,8 @@ if __name__ == "__main__":
     test_server_and_mobile_remote()
     test_camera_and_dataset_pairing()
     test_wave2_bug_regressions()
-    print("ALL TESTS PASSED: 20/20 checks verified successfully.")
+    test_multiplayer_match_engine()
+    print("ALL TESTS PASSED: 21/21 checks verified successfully.")
 
 
 

@@ -23,6 +23,8 @@ App.initRemote = function() {
   const elWaiting = document.getElementById("remote-waiting");
   const elContent = document.getElementById("remote-active-content");
 
+  const elHeader2p = document.getElementById("remote-score-header-2p");
+  const elHeaderMulti = document.getElementById("remote-score-header-multi");
   const elP1Box = document.getElementById("rem-p1-box");
   const elP2Box = document.getElementById("rem-p2-box");
   const elP1Name = document.getElementById("rem-p1-name");
@@ -45,10 +47,10 @@ App.initRemote = function() {
   const elBtnFinishOk = document.getElementById("rem-btn-finish-ok");
 
   const elBullOffCard = document.getElementById("rem-bulloff-overlay");
-  const elBoP1Val = document.getElementById("rem-bo-p1-val");
-  const elBoP2Val = document.getElementById("rem-bo-p2-val");
+  const elBoPlayersGrid = document.getElementById("rem-bo-players-grid");
+  const elBoActionsRow = document.getElementById("rem-bo-actions-row");
   const elBoStatus = document.getElementById("rem-bo-status");
-  let boThrows = { p1: null, p2: null };
+  let boThrows = [];
 
   function updateNumpadDisplay() {
     if (elScoreDisplay) {
@@ -95,18 +97,72 @@ App.initRemote = function() {
   });
 
   function evaluateBullOffState() {
-    if (!elBoStatus) return;
-    if (boThrows.p1 === null || boThrows.p2 === null) {
-      elBoStatus.textContent = "Throw for both players to determine result:";
+    if (!elBoStatus || !currentState) return;
+    const players = App.getMatchPlayers(currentState);
+    if (boThrows.length !== players.length || boThrows.some(v => v === null)) {
+      elBoStatus.textContent = "Throw for all players to determine result:";
       return;
     }
-    if (boThrows.p1 > boThrows.p2) {
-      elBoStatus.textContent = `🏆 ${currentState.player1} won the Bull-off!`;
-    } else if (boThrows.p2 > boThrows.p1) {
-      elBoStatus.textContent = `🏆 ${currentState.player2} won the Bull-off!`;
+    const maxVal = Math.max(...boThrows);
+    const winners = [];
+    boThrows.forEach((v, i) => { if (v === maxVal) winners.push(i); });
+    if (winners.length === 1) {
+      elBoStatus.textContent = `🏆 ${players[winners[0]]} won the Bull-off!`;
     } else {
-      elBoStatus.textContent = `⚖️ Tie (${boThrows.p1} pts each)! Re-throw.`;
+      elBoStatus.textContent = `⚖️ Tie (${maxVal} pts: ${winners.map(i => players[i]).join(", ")})! Re-throw.`;
     }
+  }
+
+  function renderRemoteBullOff(state) {
+    if (!elBoPlayersGrid || !elBoActionsRow) return;
+    const players = App.getMatchPlayers(state);
+    boThrows = new Array(players.length).fill(null);
+    if (elBoStatus) elBoStatus.textContent = "Record each player's throw at the Bull:";
+
+    elBoPlayersGrid.innerHTML = "";
+    players.forEach((name, idx) => {
+      const col = document.createElement("div");
+      col.className = "rem-bo-player-col";
+      col.innerHTML = `
+        <div style="font-weight: 700; margin-bottom: 0.4rem;">${App.escapeHtml(name)}</div>
+        <div style="display: flex; flex-direction: column; gap: 0.35rem;">
+          <button type="button" class="btn btn-secondary btn-sm rem-bo-throw-btn" data-pidx="${idx}" data-val="0">Miss (0)</button>
+          <button type="button" class="btn btn-secondary btn-sm rem-bo-throw-btn" data-pidx="${idx}" data-val="25">Outer (25)</button>
+          <button type="button" class="btn btn-secondary btn-sm rem-bo-throw-btn" data-pidx="${idx}" data-val="50">Bull (50)</button>
+        </div>
+        <div style="margin-top: 0.35rem; font-size: 0.82rem;">Throw: <strong id="rem-bo-val-${idx}">-</strong></div>
+      `;
+      col.querySelectorAll(".rem-bo-throw-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          col.querySelectorAll(".rem-bo-throw-btn").forEach(b => b.classList.remove("selected"));
+          btn.classList.add("selected");
+          const val = parseInt(btn.dataset.val, 10);
+          boThrows[idx] = val;
+          const valEl = document.getElementById(`rem-bo-val-${idx}`);
+          if (valEl) valEl.textContent = String(val);
+          evaluateBullOffState();
+          sync.sendAction({ type: "BULL_OFF_THROW", playerIndex: idx, val });
+        });
+      });
+      elBoPlayersGrid.appendChild(col);
+    });
+
+    elBoActionsRow.innerHTML = "";
+    players.forEach((name, idx) => {
+      const legBtn = document.createElement("button");
+      legBtn.type = "button";
+      legBtn.className = "btn btn-primary";
+      legBtn.textContent = `Award Leg: ${name}`;
+      legBtn.addEventListener("click", () => sync.sendAction({ type: "BULL_OFF_RESOLVE", winnerIndex: idx, decideEntireMatch: false }));
+      elBoActionsRow.appendChild(legBtn);
+
+      const matchBtn = document.createElement("button");
+      matchBtn.type = "button";
+      matchBtn.className = "btn btn-gold btn-sm";
+      matchBtn.textContent = `🏆 Award Match: ${name}`;
+      matchBtn.addEventListener("click", () => sync.sendAction({ type: "BULL_OFF_RESOLVE", winnerIndex: idx, decideEntireMatch: true }));
+      elBoActionsRow.appendChild(matchBtn);
+    });
   }
 
   function renderRemoteState(state) {
@@ -122,29 +178,59 @@ App.initRemote = function() {
     if (elWaiting) elWaiting.style.display = "none";
     if (elContent) elContent.style.display = "flex";
 
+    const players = App.getMatchPlayers(state);
+    const legs = App.getMatchLegs(state);
+    const checkouts = Array.isArray(state.checkouts) ? state.checkouts : [state.p1Checkout, state.p2Checkout];
+
     // Player Header
-    if (elP1Name) elP1Name.textContent = state.player1;
-    if (elP2Name) elP2Name.textContent = state.player2;
-    if (elP1Score) elP1Score.textContent = state.scores[0];
-    if (elP2Score) elP2Score.textContent = state.scores[1];
-    if (elP1Legs) elP1Legs.textContent = `${state.legsP1} / ${state.legsToWin}`;
-    if (elP2Legs) elP2Legs.textContent = `${state.legsP2} / ${state.legsToWin}`;
+    if (players.length === 2) {
+      if (elHeader2p) elHeader2p.style.display = "grid";
+      if (elHeaderMulti) elHeaderMulti.style.display = "none";
 
-    if (elP1Checkout) elP1Checkout.textContent = state.p1Checkout ? `🎯 ${state.p1Checkout}` : "";
-    if (elP2Checkout) elP2Checkout.textContent = state.p2Checkout ? `🎯 ${state.p2Checkout}` : "";
+      if (elP1Name) elP1Name.textContent = players[0];
+      if (elP2Name) elP2Name.textContent = players[1];
+      if (elP1Score) elP1Score.textContent = state.scores[0];
+      if (elP2Score) elP2Score.textContent = state.scores[1];
+      if (elP1Legs) elP1Legs.textContent = `${legs[0]} / ${state.legsToWin}`;
+      if (elP2Legs) elP2Legs.textContent = `${legs[1]} / ${state.legsToWin}`;
 
-    const isP1Turn = state.currentTurn === 0;
-    if (elP1Box && elP2Box) {
-      if (isP1Turn) {
-        elP1Box.classList.add("active-turn");
-        elP2Box.classList.remove("active-turn");
-      } else {
-        elP2Box.classList.add("active-turn");
-        elP1Box.classList.remove("active-turn");
+      if (elP1Checkout) elP1Checkout.textContent = checkouts[0] ? `🎯 ${checkouts[0]}` : "";
+      if (elP2Checkout) elP2Checkout.textContent = checkouts[1] ? `🎯 ${checkouts[1]}` : "";
+
+      const isP1Turn = state.currentTurn === 0;
+      if (elP1Box && elP2Box) {
+        if (isP1Turn) {
+          elP1Box.classList.add("active-turn");
+          elP2Box.classList.remove("active-turn");
+        } else {
+          elP2Box.classList.add("active-turn");
+          elP1Box.classList.remove("active-turn");
+        }
       }
+    } else if (elHeaderMulti) {
+      if (elHeader2p) elHeader2p.style.display = "none";
+      elHeaderMulti.style.display = "grid";
+      elHeaderMulti.innerHTML = "";
+      const frag = document.createDocumentFragment();
+      players.forEach((name, idx) => {
+        const box = document.createElement("div");
+        box.className = "rem-player-box rem-multi-box" + (state.currentTurn === idx ? " active-turn" : "");
+        box.title = "Tap to set as starter before throwing";
+        box.innerHTML = `
+          <div class="rem-player-name">${App.escapeHtml(name)}</div>
+          <div class="rem-score">${state.scores[idx]}</div>
+          <div class="rem-legs-badge">${legs[idx] ?? 0} / ${state.legsToWin}</div>
+          <div class="rem-checkout">${checkouts[idx] ? `🎯 ${App.escapeHtml(checkouts[idx])}` : ""}</div>
+        `;
+        box.addEventListener("click", () => {
+          sync.sendAction({ type: "SET_STARTER", playerIndex: idx });
+        });
+        frag.appendChild(box);
+      });
+      elHeaderMulti.appendChild(frag);
     }
 
-    const curPlayerName = isP1Turn ? state.player1 : state.player2;
+    const curPlayerName = players[state.currentTurn] || players[0];
     if (elTurnBadge) elTurnBadge.textContent = `${curPlayerName}'s Turn`;
 
     // Double attempts and 1/2/3 darts selector bar visibility
@@ -167,21 +253,9 @@ App.initRemote = function() {
     if (elBullOffCard) {
       if (state.isBullOffDue) {
         if (!wasBullOffDue) {
-          boThrows = { p1: null, p2: null };
-          if (elBoP1Val) elBoP1Val.textContent = "-";
-          if (elBoP2Val) elBoP2Val.textContent = "-";
-          if (elBoStatus) elBoStatus.textContent = "Record each player's throw at the Bull:";
-          document.querySelectorAll(".rem-bo-p1-btn, .rem-bo-p2-btn").forEach(b => b.classList.remove("selected"));
+          renderRemoteBullOff(state);
         }
         elBullOffCard.style.display = "flex";
-        document.getElementById("rem-bo-p1-name").textContent = state.player1;
-        document.getElementById("rem-bo-p2-name").textContent = state.player2;
-        document.getElementById("rem-btn-bo-leg-p1").textContent = `Award Leg: ${state.player1}`;
-        document.getElementById("rem-btn-bo-leg-p2").textContent = `Award Leg: ${state.player2}`;
-        const btnBoMatchP1 = document.getElementById("rem-btn-bo-match-p1");
-        const btnBoMatchP2 = document.getElementById("rem-btn-bo-match-p2");
-        if (btnBoMatchP1) btnBoMatchP1.textContent = `🏆 Award Match: ${state.player1}`;
-        if (btnBoMatchP2) btnBoMatchP2.textContent = `🏆 Award Match: ${state.player2}`;
       } else {
         elBullOffCard.style.display = "none";
       }
@@ -193,7 +267,7 @@ App.initRemote = function() {
       if (state.isFinished) {
         elFinishCard.style.display = "flex";
         if (elFinishWinner) elFinishWinner.textContent = `🎉 Winner: ${state.winner}`;
-        if (elFinishSummary) elFinishSummary.textContent = `${state.player1} ${state.legsP1} - ${state.legsP2} ${state.player2}`;
+        if (elFinishSummary) elFinishSummary.textContent = App.formatMatchScoreSummary(state);
       } else {
         elFinishCard.style.display = "none";
       }
@@ -252,7 +326,8 @@ App.initRemote = function() {
 
     const dblOverlay = document.getElementById("rem-double-confirm-overlay");
     if (isCheckout && currentState.doubleOut && dblOverlay) {
-      const pName = currentState.currentTurn === 0 ? currentState.player1 : currentState.player2;
+      const players = App.getMatchPlayers(currentState);
+      const pName = players[currentState.currentTurn] || players[0];
       const titleEl = document.getElementById("rem-dbl-confirm-title");
       const subEl = document.getElementById("rem-dbl-confirm-sub");
       const trackBtns = document.getElementById("rem-dbl-confirm-track-btns");
@@ -393,31 +468,6 @@ App.initRemote = function() {
 
     // --- 3-Dart Keypad Mode Listeners ---
     keypadCtrl.init();
-
-    // --- Bull-off Modal Handlers ---
-    ["p1", "p2"].forEach(player => {
-      const valEl = player === "p1" ? elBoP1Val : elBoP2Val;
-      document.querySelectorAll(`.rem-bo-${player}-btn`).forEach(btn => {
-        btn.addEventListener("click", () => {
-          document.querySelectorAll(`.rem-bo-${player}-btn`).forEach(b => b.classList.remove("selected"));
-          btn.classList.add("selected");
-          boThrows[player] = parseInt(btn.dataset.val, 10);
-          if (valEl) valEl.textContent = btn.dataset.val;
-          evaluateBullOffState();
-          sync.sendAction({ type: "BULL_OFF_THROW", player, val: boThrows[player] });
-        });
-      });
-    });
-
-    const btnBoLegP1 = document.getElementById("rem-btn-bo-leg-p1");
-    const btnBoLegP2 = document.getElementById("rem-btn-bo-leg-p2");
-    const btnBoMatchP1 = document.getElementById("rem-btn-bo-match-p1");
-    const btnBoMatchP2 = document.getElementById("rem-btn-bo-match-p2");
-
-    if (btnBoLegP1) btnBoLegP1.addEventListener("click", () => sync.sendAction({ type: "BULL_OFF_RESOLVE", winnerIndex: 0, decideEntireMatch: false }));
-    if (btnBoLegP2) btnBoLegP2.addEventListener("click", () => sync.sendAction({ type: "BULL_OFF_RESOLVE", winnerIndex: 1, decideEntireMatch: false }));
-    if (btnBoMatchP1) btnBoMatchP1.addEventListener("click", () => sync.sendAction({ type: "BULL_OFF_RESOLVE", winnerIndex: 0, decideEntireMatch: true }));
-    if (btnBoMatchP2) btnBoMatchP2.addEventListener("click", () => sync.sendAction({ type: "BULL_OFF_RESOLVE", winnerIndex: 1, decideEntireMatch: true }));
 
     // --- Finish Confirmation ---
     if (elBtnFinishOk) {
