@@ -9,10 +9,18 @@ App.closeTournamentMatchSetup = function() {
   App.pendingTournamentMatch = null;
 };
 
-App.promptMatchStarter = function(config) {
+App.promptMatchStarter = function(config, options = {}) {
   const modal = document.getElementById("modal-match-starter");
+  const targetBoardId = String(options.boardId || App.findFirstFreeBoard?.() || App.focusedBoardId || "1");
+  const tournamentMatch = options.tournamentMatch !== undefined ? options.tournamentMatch : null;
+  const allowStay = Boolean(options.allowStayOnDashboard);
+
   if (!modal) {
-    App.startMatch(config);
+    if (App.startMatchOnBoard) {
+      App.startMatchOnBoard(targetBoardId, config, tournamentMatch, { stayOnDashboard: false });
+    } else {
+      App.startMatch(config);
+    }
     return;
   }
 
@@ -20,17 +28,36 @@ App.promptMatchStarter = function(config) {
   const listEl = document.getElementById("starter-players-list");
   const rndBtn = document.getElementById("btn-starter-random");
   const closeBtn = document.getElementById("btn-starter-close");
+  const stayWrap = document.getElementById("starter-stay-wrap");
+  const stayCheckbox = document.getElementById("starter-stay-on-dashboard");
 
-  if (rndBtn) rndBtn.textContent = "🎲 Coin Toss / Random";
+  if (stayWrap && stayCheckbox) {
+    stayWrap.style.display = allowStay ? "flex" : "none";
+    stayCheckbox.checked = allowStay;
+  }
+
+  if (rndBtn) {
+    rndBtn.disabled = false;
+    rndBtn.textContent = "🎲 Coin Toss / Random";
+  }
 
   let tossTimer = null;
 
   const choose = (idx) => {
     clearTimeout(tossTimer);
     tossTimer = null;
+    if (rndBtn) {
+      rndBtn.disabled = false;
+      rndBtn.textContent = "🎲 Coin Toss / Random";
+    }
     config.startingPlayer = idx;
     modal.style.display = "none";
-    App.startMatch(config);
+    const stayOnDashboard = Boolean(allowStay && stayCheckbox && stayCheckbox.checked);
+    if (App.startMatchOnBoard) {
+      App.startMatchOnBoard(targetBoardId, config, tournamentMatch, { stayOnDashboard });
+    } else {
+      App.startMatch(config);
+    }
   };
 
   if (listEl) {
@@ -70,9 +97,6 @@ App.promptMatchStarter = function(config) {
         rndBtn.textContent = "🎲 Coin Toss / Random";
       }
       modal.style.display = "none";
-      App.currentTournamentMatch = null;
-      const badge = document.getElementById("tournament-context-badge");
-      if (badge) badge.style.display = "none";
     };
   }
 
@@ -86,6 +110,12 @@ App.launchTournamentFixture = function(matchId) {
   if (match.stage === "group" && App.activeTournament.status !== "groups") return;
   if (!match.player1 || !match.player2 || match.player1 === "BYE" || match.player2 === "BYE") return;
 
+  const liveBoardId = App.findBoardByTournamentMatch ? App.findBoardByTournamentMatch(matchId) : null;
+  if (liveBoardId) {
+    App.focusBoard(liveBoardId, true);
+    return;
+  }
+
   App.pendingTournamentMatch = match;
   const ms = App.activeTournament.matchSettings || {};
 
@@ -94,6 +124,39 @@ App.launchTournamentFixture = function(matchId) {
   document.getElementById("tms-legs-to-win").value = ms.legsToWin || 2;
   document.getElementById("tms-out-mode").value = ms.doubleOut !== false ? "double" : "single";
   document.getElementById("tms-track-doubles").checked = ms.trackDoubles !== false;
+
+  const boardSelect = document.getElementById("tms-board-select");
+  if (boardSelect && App.getBoardIds) {
+    boardSelect.innerHTML = "";
+    let firstFree = null;
+    App.getBoardIds().forEach(bid => {
+      const b = App.boards[bid];
+      const opt = document.createElement("option");
+      opt.value = bid;
+      if (b && b.match) {
+        const p = App.getMatchPlayers(b.match);
+        opt.textContent = `Board ${bid} (Busy: ${p[0]} vs ${p[1]})`;
+        opt.disabled = true;
+      } else {
+        opt.textContent = `Board ${bid} (Free)`;
+        if (!firstFree) firstFree = bid;
+      }
+      boardSelect.appendChild(opt);
+    });
+    if (firstFree) boardSelect.value = firstFree;
+  }
+
+  const conflictEl = document.getElementById("tms-conflict-warning");
+  if (conflictEl && App.findBusyPlayers) {
+    const busy = App.findBusyPlayers([match.player1, match.player2]);
+    if (busy.length > 0) {
+      conflictEl.textContent = "⚠️ " + busy.map(x => `${x.player} is currently playing on Board ${x.boardId}`).join(" • ");
+      conflictEl.style.display = "block";
+    } else {
+      conflictEl.style.display = "none";
+      conflictEl.textContent = "";
+    }
+  }
 
   const tmsBullToggle = document.getElementById("tms-bull-off-toggle");
   const tmsBullConfig = document.getElementById("tms-bull-off-config");
@@ -124,13 +187,20 @@ App.launchTournamentFixture = function(matchId) {
   document.getElementById("modal-tourney-match-setup").style.display = "flex";
 };
 
-App.openBullOffModal = function() {
-  const match = App.activeMatch;
+App.openBullOffModal = function(boardId = null) {
+  const bid = String(boardId || App.focusedBoardId || "1");
+  const board = App.getBoard ? App.getBoard(bid) : null;
+  const match = board ? board.match : App.activeMatch;
   if (!match) return;
   const modal = document.getElementById("modal-bull-off");
   const players = App.getMatchPlayers(match);
   const legs = App.getMatchLegs(match);
   document.getElementById("bo-rounds-count").textContent = match.bullOffAfterRounds;
+
+  if (board && (!Array.isArray(board.bullOffThrows) || board.bullOffThrows.length !== players.length)) {
+    board.bullOffThrows = new Array(players.length).fill(null);
+  }
+  const throwsArr = board ? board.bullOffThrows : (boThrows.length === players.length ? boThrows : new Array(players.length).fill(null));
 
   const gridEl = document.getElementById("bo-players-grid");
   const actionsEl = document.getElementById("bo-actions-row");
@@ -138,20 +208,21 @@ App.openBullOffModal = function() {
   if (gridEl) {
     gridEl.innerHTML = "";
     players.forEach((name, idx) => {
+      const val = throwsArr[idx];
       const card = document.createElement("div");
       card.className = "bo-player-card";
       card.innerHTML = `
         <h4 style="font-size: 1.1rem; margin-bottom: 0.65rem;">${App.escapeHtml(name)}</h4>
         <div style="display: flex; flex-direction: column; gap: 0.45rem;">
-          <button type="button" class="btn btn-secondary bo-throw-btn" data-pidx="${idx}" data-val="0">Miss (0)</button>
-          <button type="button" class="btn btn-secondary bo-throw-btn" data-pidx="${idx}" data-val="25">Outer Bull (25)</button>
-          <button type="button" class="btn btn-secondary bo-throw-btn" data-pidx="${idx}" data-val="50">Bullseye (50)</button>
+          <button type="button" class="btn btn-secondary bo-throw-btn ${val === 0 ? "selected btn-gold" : ""}" data-pidx="${idx}" data-val="0">Miss (0)</button>
+          <button type="button" class="btn btn-secondary bo-throw-btn ${val === 25 ? "selected btn-gold" : ""}" data-pidx="${idx}" data-val="25">Outer Bull (25)</button>
+          <button type="button" class="btn btn-secondary bo-throw-btn ${val === 50 ? "selected btn-gold" : ""}" data-pidx="${idx}" data-val="50">Bullseye (50)</button>
         </div>
-        <div style="margin-top: 0.65rem; font-weight: 700; color: var(--accent-gold);">Throw: <span id="bo-val-${idx}">-</span></div>
+        <div style="margin-top: 0.65rem; font-weight: 700; color: var(--accent-gold);">Throw: <span id="bo-val-${idx}">${val === 50 ? "Bullseye (50)" : (val === 25 ? "Outer Bull (25)" : (val === 0 ? "Miss (0)" : "-"))}</span></div>
       `;
       card.querySelectorAll(".bo-throw-btn").forEach(btn => {
         btn.addEventListener("click", () => {
-          App.setBullOffThrow(idx, parseInt(btn.dataset.val, 10));
+          App.setBullOffThrow(idx, parseInt(btn.dataset.val, 10), bid);
         });
       });
       gridEl.appendChild(card);
@@ -168,7 +239,7 @@ App.openBullOffModal = function() {
         legBtn.className = "btn btn-primary bo-award-leg-btn";
         legBtn.dataset.pidx = String(idx);
         legBtn.textContent = `Award Leg to ${name}`;
-        legBtn.addEventListener("click", () => App.resolveBullOffWinner(idx, false));
+        legBtn.addEventListener("click", () => App.resolveBullOffWinner(idx, false, bid));
         actionsEl.appendChild(legBtn);
       }
       const matchBtn = document.createElement("button");
@@ -176,7 +247,7 @@ App.openBullOffModal = function() {
       matchBtn.className = "btn btn-gold bo-award-match-btn";
       matchBtn.dataset.pidx = String(idx);
       matchBtn.textContent = `🏆 Award Match to ${name}`;
-      matchBtn.addEventListener("click", () => App.resolveBullOffWinner(idx, true));
+      matchBtn.addEventListener("click", () => App.resolveBullOffWinner(idx, true, bid));
       actionsEl.appendChild(matchBtn);
     });
 
@@ -184,72 +255,114 @@ App.openBullOffModal = function() {
     resetBtn.type = "button";
     resetBtn.className = "btn btn-secondary";
     resetBtn.textContent = "Reset Throws";
-    resetBtn.addEventListener("click", App.resetBullOffThrows);
+    resetBtn.addEventListener("click", () => App.resetBullOffThrows(bid));
     actionsEl.appendChild(resetBtn);
+
+    if (match.history && match.history.length > 0) {
+      const undoBtn = document.createElement("button");
+      undoBtn.type = "button";
+      undoBtn.className = "btn btn-secondary";
+      undoBtn.textContent = "↩ Undo Last Visit";
+      undoBtn.addEventListener("click", () => {
+        if (App.handleBoardAction) {
+          App.handleBoardAction(bid, { type: "UNDO", matchId: match.id, historyLength: match.history.length });
+        }
+      });
+      actionsEl.appendChild(undoBtn);
+    }
 
     const exitBtn = document.createElement("button");
     exitBtn.type = "button";
     exitBtn.className = "btn btn-secondary";
     exitBtn.textContent = "Exit Match";
     exitBtn.addEventListener("click", () => {
-      if (confirm("Exit current match?")) {
+      if (confirm(`Exit match on Board ${bid}?`)) {
         modal.style.display = "none";
-        if (App.exitMatch) App.exitMatch(false);
+        if (App.exitBoardMatch) App.exitBoardMatch(bid, false);
+        else if (App.exitMatch) App.exitMatch(false);
       }
     });
     actionsEl.appendChild(exitBtn);
   }
 
-  App.resetBullOffThrows();
+  App.evaluateBullOff(bid);
   modal.style.display = "flex";
 };
 
-App.setBullOffThrow = function(pIdx, val) {
-  if (!App.activeMatch) return;
-  const players = App.getMatchPlayers(App.activeMatch);
+App.setBullOffThrow = function(pIdx, val, boardId = null) {
+  const bid = String(boardId || App.focusedBoardId || "1");
+  const board = App.getBoard ? App.getBoard(bid) : null;
+  const match = board ? board.match : App.activeMatch;
+  if (!match) return;
+  const players = App.getMatchPlayers(match);
   if (pIdx < 0 || pIdx >= players.length) return;
-  if (boThrows.length !== players.length) boThrows = new Array(players.length).fill(null);
-  boThrows[pIdx] = val;
-
-  document.querySelectorAll(`.bo-throw-btn[data-pidx="${pIdx}"]`).forEach(b => {
-    const matchVal = parseInt(b.dataset.val, 10) === val;
-    b.classList.toggle("selected", matchVal);
-    b.classList.toggle("btn-gold", matchVal);
-  });
-  const valEl = document.getElementById(`bo-val-${pIdx}`);
-  if (valEl) {
-    valEl.textContent = val === 50 ? "Bullseye (50)" : (val === 25 ? "Outer Bull (25)" : "Miss (0)");
+  if (board) {
+    if (!Array.isArray(board.bullOffThrows) || board.bullOffThrows.length !== players.length) {
+      board.bullOffThrows = new Array(players.length).fill(null);
+    }
+    board.bullOffThrows[pIdx] = val;
+  } else {
+    if (boThrows.length !== players.length) boThrows = new Array(players.length).fill(null);
+    boThrows[pIdx] = val;
   }
-  App.evaluateBullOff();
+
+  if (typeof document !== "undefined" && bid === (App.focusedBoardId || "1")) {
+    document.querySelectorAll(`.bo-throw-btn[data-pidx="${pIdx}"]`).forEach(b => {
+      const matchVal = parseInt(b.dataset.val, 10) === val;
+      b.classList.toggle("selected", matchVal);
+      b.classList.toggle("btn-gold", matchVal);
+    });
+    const valEl = document.getElementById(`bo-val-${pIdx}`);
+    if (valEl) {
+      valEl.textContent = val === 50 ? "Bullseye (50)" : (val === 25 ? "Outer Bull (25)" : "Miss (0)");
+    }
+    App.evaluateBullOff(bid);
+  }
+  if (App.saveActiveBoardsToStorage) App.saveActiveBoardsToStorage();
+  if (App.broadcastBoardState) App.broadcastBoardState(bid);
 };
 
-App.resetBullOffThrows = function() {
-  const players = App.activeMatch ? App.getMatchPlayers(App.activeMatch) : ["Player 1", "Player 2"];
+App.resetBullOffThrows = function(boardId = null) {
+  const bid = String(boardId || App.focusedBoardId || "1");
+  const board = App.getBoard ? App.getBoard(bid) : null;
+  const match = board ? board.match : App.activeMatch;
+  const players = match ? App.getMatchPlayers(match) : ["Player 1", "Player 2"];
+  if (board) board.bullOffThrows = new Array(players.length).fill(null);
   boThrows = new Array(players.length).fill(null);
-  players.forEach((_, idx) => {
-    const valEl = document.getElementById(`bo-val-${idx}`);
-    if (valEl) valEl.textContent = "-";
-  });
-  const msg = document.getElementById("bo-status-msg");
-  if (msg) msg.textContent = "Record each player's throw at the Bull:";
-  document.querySelectorAll(".bo-throw-btn").forEach(b => b.classList.remove("selected", "btn-gold"));
-  document.querySelectorAll(".bo-award-leg-btn").forEach(b => b.classList.remove("btn-gold"));
+  if (typeof document !== "undefined" && bid === (App.focusedBoardId || "1")) {
+    players.forEach((_, idx) => {
+      const valEl = document.getElementById(`bo-val-${idx}`);
+      if (valEl) valEl.textContent = "-";
+    });
+    const msg = document.getElementById("bo-status-msg");
+    if (msg) msg.textContent = "Record each player's throw at the Bull:";
+    document.querySelectorAll(".bo-throw-btn").forEach(b => b.classList.remove("selected", "btn-gold"));
+    document.querySelectorAll(".bo-award-leg-btn").forEach(b => b.classList.remove("btn-gold"));
+  }
+  if (App.saveActiveBoardsToStorage) App.saveActiveBoardsToStorage();
+  if (App.broadcastBoardState) App.broadcastBoardState(bid);
 };
 
-App.evaluateBullOff = function() {
+App.evaluateBullOff = function(boardId = null) {
+  if (typeof document === "undefined") return;
+  const bid = String(boardId || App.focusedBoardId || "1");
+  if (bid !== (App.focusedBoardId || "1")) return;
   const msg = document.getElementById("bo-status-msg");
-  if (!msg || !App.activeMatch) return;
-  const players = App.getMatchPlayers(App.activeMatch);
+  const board = App.getBoard ? App.getBoard(bid) : null;
+  const match = board ? board.match : App.activeMatch;
+  if (!msg || !match) return;
+  const players = App.getMatchPlayers(match);
+  const throwsArr = board ? board.bullOffThrows : boThrows;
   document.querySelectorAll(".bo-award-leg-btn").forEach(b => b.classList.remove("btn-gold"));
 
-  if (boThrows.length !== players.length || boThrows.some(v => v === null)) {
+  if (!Array.isArray(throwsArr) || throwsArr.length !== players.length || throwsArr.some(v => v === null || v === undefined)) {
     msg.textContent = "Throw for all players to determine result:";
     return;
   }
 
-  const maxVal = Math.max(...boThrows);
+  const maxVal = Math.max(...throwsArr);
   const winners = [];
-  boThrows.forEach((v, i) => { if (v === maxVal) winners.push(i); });
+  throwsArr.forEach((v, i) => { if (v === maxVal) winners.push(i); });
 
   if (winners.length === 1) {
     const wIdx = winners[0];
@@ -262,11 +375,19 @@ App.evaluateBullOff = function() {
   }
 };
 
-App.resolveBullOffWinner = function(winnerIndex, decideEntireMatch = false) {
-  if (!App.activeMatch) return;
-  document.getElementById("modal-bull-off").style.display = "none";
-  App.activeMatch.resolveBullOff(winnerIndex, decideEntireMatch);
-  App.renderScorer();
+App.resolveBullOffWinner = function(winnerIndex, decideEntireMatch = false, boardId = null) {
+  const bid = String(boardId || App.focusedBoardId || "1");
+  const board = App.getBoard ? App.getBoard(bid) : null;
+  const match = board ? board.match : App.activeMatch;
+  if (!match) return;
+  if (typeof document !== "undefined" && bid === (App.focusedBoardId || "1")) {
+    const modal = document.getElementById("modal-bull-off");
+    if (modal) modal.style.display = "none";
+  }
+  if (board) board.bullOffThrows = [];
+  match.resolveBullOff(winnerIndex, decideEntireMatch);
+  if (App.commitBoardUpdate) App.commitBoardUpdate(bid);
+  else App.renderScorer();
 };
 
 App.renderMatchStatsListAndDetail = function(matches, focusMatchId = null) {
@@ -547,7 +668,22 @@ App.initModals = function() {
   document.getElementById("btn-tms-start").addEventListener("click", () => {
     if (!App.pendingTournamentMatch) return;
     const match = App.pendingTournamentMatch;
-    App.currentTournamentMatch = match;
+    const boardSel = document.getElementById("tms-board-select");
+    const targetBoardId = boardSel && boardSel.value ? String(boardSel.value) : (App.findFirstFreeBoard ? App.findFirstFreeBoard() : "1");
+    if (!targetBoardId || (App.boards && App.boards[targetBoardId] && App.boards[targetBoardId].match)) {
+      alert("Please select a free board to start this match (or add another board).");
+      return;
+    }
+    if (App.findBusyPlayers) {
+      const busy = App.findBusyPlayers([match.player1, match.player2]);
+      if (busy.length > 0) {
+        const msg = busy.map(x => `${x.player} is active on Board ${x.boardId}`).join("\n");
+        if (!confirm(`${msg}\n\nStart this match on Board ${targetBoardId} anyway?`)) {
+          return;
+        }
+      }
+    }
+
     App.pendingTournamentMatch = null;
 
     const startingScore = parseInt(document.getElementById("tms-game-type").value, 10) || 501;
@@ -559,10 +695,6 @@ App.initModals = function() {
 
     document.getElementById("modal-tourney-match-setup").style.display = "none";
 
-    const badge = document.getElementById("tournament-context-badge");
-    badge.textContent = `Tournament: ${match.player1} vs ${match.player2}`;
-    badge.style.display = "inline-flex";
-
     App.promptMatchStarter({
       player1: match.player1,
       player2: match.player2,
@@ -571,12 +703,25 @@ App.initModals = function() {
       doubleOut,
       trackDoubles,
       bullOffAfterRounds
+    }, {
+      boardId: targetBoardId,
+      tournamentMatch: match,
+      allowStayOnDashboard: App.boardCount > 1
     });
   });
 
   document.getElementById("btn-tms-save-manual").addEventListener("click", () => {
     if (!App.pendingTournamentMatch || !App.activeTournament) return;
     const match = App.pendingTournamentMatch;
+    if (App.findBoardByTournamentMatch && App.findBoardByTournamentMatch(match.id)) {
+      alert("This match is currently live on a board. Finish or cancel it on the board before entering a manual result.");
+      return;
+    }
+    const downstreamBoards = App.findLiveDownstreamBoards ? App.findLiveDownstreamBoards(match) : [];
+    if (downstreamBoards.length > 0) {
+      alert(`Downstream knockout match is live on Board ${downstreamBoards.join(", ")}. Finish or cancel that board before editing this result.`);
+      return;
+    }
     const legsP1 = Math.max(0, parseInt(document.getElementById("tms-manual-legs-p1").value, 10) || 0);
     const legsP2 = Math.max(0, parseInt(document.getElementById("tms-manual-legs-p2").value, 10) || 0);
     const winnerOpt = document.getElementById("tms-manual-winner").value;
@@ -619,6 +764,7 @@ App.initModals = function() {
     App.saveTournamentToStorage();
     App.closeTournamentMatchSetup();
     App.renderTournamentDashboard();
+    if (App.broadcastTournamentState) App.broadcastTournamentState();
   });
 
   document.getElementById("btn-view-mid-stats").addEventListener("click", App.openMidTournamentStats);
@@ -626,7 +772,8 @@ App.initModals = function() {
   document.getElementById("btn-modal-close-bottom").addEventListener("click", () => document.getElementById("modal-stats").style.display = "none");
 };
 
-App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, isCheckout, trackDoubles = true, defaultDartsCount, onConfirm }) {
+App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, isCheckout, trackDoubles = true, defaultDartsCount, explicitDartsCount = false, onConfirm }) {
+  if (App.closeDoubleAttemptsModal) App.closeDoubleAttemptsModal();
   const modal = document.getElementById("modal-double-attempts");
   if (!modal) {
     if (onConfirm) onConfirm({ doubleAttempts: isCheckout ? 1 : 0, dartsCount: defaultDartsCount, bust: Boolean(isBust) });
@@ -663,7 +810,7 @@ App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, is
   if (yesBtn) yesBtn.style.display = (isCheckout && !trackDoubles) ? "block" : "none";
 
   let recommendedDarts = defaultDartsCount || 3;
-  if (isCheckout) {
+  if (isCheckout && !explicitDartsCount) {
     const canBe1Dart = (currentScore === 50 || (currentScore <= 40 && currentScore % 2 === 0));
     const canBe2Darts = currentScore <= 110 && ![99, 102, 103, 105, 106, 108, 109].includes(currentScore);
     recommendedDarts = canBe1Dart ? 1 : (canBe2Darts ? 2 : 3);
@@ -699,11 +846,15 @@ App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, is
     clearTimeout(keyTimer);
     modal.style.display = "none";
     window.removeEventListener("keydown", keyHandler);
+    App._pendingDoubleContext = null;
   };
+  App.closeDoubleAttemptsModal = closeModal;
 
   const confirmAction = (doubleAttempts, asBust = false) => {
     closeModal();
-    let finalDarts = dartsCountSel ? parseInt(dartsCountSel.value, 10) : defaultDartsCount;
+    let finalDarts = asBust
+      ? (explicitDartsCount ? (defaultDartsCount || 3) : 3)
+      : (dartsCountSel ? parseInt(dartsCountSel.value, 10) : defaultDartsCount);
     if (isCheckout && !asBust && finalDarts < doubleAttempts) {
       finalDarts = doubleAttempts;
     }
@@ -776,5 +927,10 @@ App.openDoubleAttemptsModal = function({ player, currentScore, score, isBust, is
   if (inputEl && showDblPicker) {
     inputEl.focus();
     inputEl.select();
+  } else {
+    if (document.activeElement && typeof document.activeElement.blur === "function") {
+      document.activeElement.blur();
+    }
+    if (yesBtn) yesBtn.focus();
   }
 };

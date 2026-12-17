@@ -185,10 +185,12 @@ App.createKeypadController = function(opts) {
 };
 
 App.submitNumericScore = function(val, isBust = false) {
-  const match = App.activeMatch;
+  const boardId = App.focusedBoardId || "1";
+  const board = App.getBoard ? App.getBoard(boardId) : null;
+  const match = (board && board.match) || App.activeMatch;
   if (!match || match.isFinished) return;
   if (match.isBullOffDue && match.isBullOffDue()) {
-    App.openBullOffModal();
+    App.openBullOffModal(boardId);
     return;
   }
 
@@ -216,37 +218,53 @@ App.submitNumericScore = function(val, isBust = false) {
 
   const dartsSelEl = document.getElementById("numeric-darts-count");
   let defaultDartsCount = parseInt(dartsSelEl ? dartsSelEl.value : "3", 10) || 3;
+  let explicitDartsCount = defaultDartsCount !== 3;
   const isCheckout = !isBust && (remaining === 0) && canFinish;
 
   // If visit ended in bust or checkout and user didn't manually change darts count from 3, use camera's captured dart count if 1 or 2
-  if ((isBust || isCheckout) && defaultDartsCount === 3 && App.lastCameraCapturedDarts >= 1 && App.lastCameraCapturedDarts <= 2) {
-    defaultDartsCount = App.lastCameraCapturedDarts;
+  const camDarts = (board && board.camera && typeof board.camera.capturedDarts === "number")
+    ? board.camera.capturedDarts
+    : (App.lastCameraCapturedDarts || 0);
+  if ((isBust || isCheckout) && defaultDartsCount === 3 && camDarts >= 1 && camDarts <= 2) {
+    defaultDartsCount = camDarts;
+    explicitDartsCount = true;
   }
 
   const shouldPrompt = Boolean(match.doubleOut && canFinish && (match.trackDoubles || isCheckout));
+  const capturedMatchId = match.id;
+  const capturedHistoryLen = match.history.length;
 
   const executeVisit = (dblAttempts, dCount, forcedBust = isBust) => {
-    match.recordVisit({ score, dartsCount: dCount, doubleAttempts: dblAttempts, bust: forcedBust });
-    const lastVisit = match.history.length > 0 ? match.history[match.history.length - 1].visit : null;
+    const curBoard = App.getBoard ? App.getBoard(boardId) : null;
+    const curMatch = (curBoard && curBoard.match) || App.activeMatch;
+    if (!curMatch || curMatch.id !== capturedMatchId || curMatch.history.length !== capturedHistoryLen) {
+      return;
+    }
+    curMatch.recordVisit({ score, dartsCount: dCount, doubleAttempts: dblAttempts, bust: forcedBust });
+    const lastVisit = curMatch.history.length > 0 ? curMatch.history[curMatch.history.length - 1].visit : null;
     if (lastVisit && App.commitVisitToDataset) {
-      App.commitVisitToDataset(lastVisit, match);
+      App.commitVisitToDataset(lastVisit, curMatch, boardId);
     }
 
     const numInput = document.getElementById("input-numeric-score");
-    numInput.value = "";
+    if (numInput) numInput.value = "";
     if (dartsSelEl) dartsSelEl.value = "3";
-    App.renderScorer();
+    if (App.commitBoardUpdate) App.commitBoardUpdate(boardId);
+    else App.renderScorer();
 
-    const bullDue = Boolean(match.isBullOffDue && match.isBullOffDue());
-    if (!match.isFinished && !bullDue) {
-      numInput.focus();
-    } else {
-      numInput.blur();
+    const bullDue = Boolean(curMatch.isBullOffDue && curMatch.isBullOffDue());
+    if (numInput) {
+      if (!curMatch.isFinished && !bullDue && boardId === (App.focusedBoardId || "1")) {
+        numInput.focus();
+      } else {
+        numInput.blur();
+      }
     }
   };
 
   if (shouldPrompt && typeof App.openDoubleAttemptsModal === "function") {
     const playerName = (match.players && match.players[pIdx]) || (pIdx === 0 ? match.player1 : match.player2);
+    App._pendingDoubleContext = { boardId, matchId: capturedMatchId, historyLength: capturedHistoryLen };
     App.openDoubleAttemptsModal({
       player: playerName,
       currentScore,
@@ -255,7 +273,9 @@ App.submitNumericScore = function(val, isBust = false) {
       isCheckout,
       trackDoubles: match.trackDoubles,
       defaultDartsCount,
+      explicitDartsCount,
       onConfirm: ({ doubleAttempts, dartsCount, bust }) => {
+        App._pendingDoubleContext = null;
         executeVisit(doubleAttempts, dartsCount, Boolean(bust || isBust));
       }
     });
@@ -277,23 +297,28 @@ App.initKeypad = function() {
       };
     },
     onCameraEarlyEnd: (payload) => {
-      if (App.sync && App.activeMatch) {
-        App.sync.sendCamera({ visitKey: App.activeMatch.getActiveVisitKey(), ...payload });
+      const boardId = App.focusedBoardId || "1";
+      const match = App.activeMatch;
+      if (App.sync && match) {
+        App.sync.sendCamera({ visitKey: match.getActiveVisitKey(), ...payload }, boardId);
       }
     },
     onSubmit: ({ total, dartsCount, doubleAttempts, dartBreakdown }) => {
-      const match = App.activeMatch;
+      const boardId = App.focusedBoardId || "1";
+      const board = App.getBoard ? App.getBoard(boardId) : null;
+      const match = (board && board.match) || App.activeMatch;
       if (!match || match.isFinished) return false;
       if (match.isBullOffDue && match.isBullOffDue()) {
-        App.openBullOffModal();
+        App.openBullOffModal(boardId);
         return false;
       }
       match.recordVisit({ score: total, dartsCount, doubleAttempts, dartBreakdown });
       const lastVisit = match.history.length > 0 ? match.history[match.history.length - 1].visit : null;
       if (lastVisit && App.commitVisitToDataset) {
-        App.commitVisitToDataset(lastVisit, match);
+        App.commitVisitToDataset(lastVisit, match, boardId);
       }
-      App.renderScorer();
+      if (App.commitBoardUpdate) App.commitBoardUpdate(boardId);
+      else App.renderScorer();
       return true;
     }
   });
@@ -321,6 +346,8 @@ App.initKeypad = function() {
   document.getElementById("btn-submit-numeric").addEventListener("click", () => App.submitNumericScore(numInput.value));
   numInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
+      const dblModal = document.getElementById("modal-double-attempts");
+      if (dblModal && dblModal.style.display === "flex") return;
       e.preventDefault();
       e.stopPropagation();
       App.submitNumericScore(numInput.value);

@@ -11,12 +11,19 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="css/style.css?v=10">
+  <link rel="stylesheet" href="css/style.css?v=11">
 </head>
 <body>
 
   <!-- ==================== MAIN APP WRAPPER ==================== -->
   <div id="main-app-container">
+    <div id="host-conflict-banner" class="host-warning-banner" style="display: none;">
+      <span>⚠️ Another Main PC Host tab is open. Close duplicate tabs to avoid double-scoring.</span>
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-dismiss-host-conflict">Dismiss</button>
+    </div>
+    <div id="host-storage-warning" class="host-warning-banner" style="display: none;">
+      <span>⚠️ Browser storage is full; active match recovery could not be saved.</span>
+    </div>
     <!-- Slim Unified Header + Navigation -->
     <header class="app-header">
       <div class="brand">
@@ -149,6 +156,7 @@
 
       <!-- VIEW: Match Scorer -->
       <section id="view-scorer" style="display: none;">
+        <div id="scorer-board-switcher" class="scorer-board-switcher" style="display: none;"></div>
         <div class="match-topbar">
           <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
             <span class="btn btn-secondary btn-sm" id="match-info-badge">501 Double Out</span>
@@ -359,7 +367,7 @@
               <select id="tourney-knockout-strategy" class="form-control">
                 <option value="crossover" selected>Crossover (A1 vs B2, B1 vs A2 - Opposite Halves)</option>
                 <option value="seeded">Seeded by Group Record (Best 1st vs Worst 2nd)</option>
-                <option value="random">Random Draw (Group Winners vs Runners-up)</option>
+                <option value="random">Random Draw (Tiered, Avoids Same-Group R1)</option>
               </select>
             </div>
           </div>
@@ -370,10 +378,6 @@
                 <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; margin-bottom: 0;">
                   <input type="checkbox" id="tourney-repechage-toggle" style="width: 18px; height: 18px;">
                   <strong style="color: var(--accent-gold);">Enable Repechage (Second Chance Bracket)</strong>
-                </label>
-                <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; margin-bottom: 0;">
-                  <input type="checkbox" id="tourney-bronze-toggle" checked style="width: 18px; height: 18px;">
-                  <span>🥉 Play 3rd Place Match (Bronze Medal)</span>
                 </label>
               </div>
             </div>
@@ -401,8 +405,16 @@
                   <option value="single">Single Out</option>
                 </select>
               </div>
+              <div>
+                <label for="tourney-board-count">Parallel Boards</label>
+                <input type="number" id="tourney-board-count" class="form-control" value="1" min="1" max="8">
+              </div>
             </div>
-            <div style="margin-top: 0.75rem;">
+            <div style="margin-top: 0.75rem; display: flex; flex-direction: column; gap: 0.5rem;">
+              <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
+                <input type="checkbox" id="tourney-bronze-toggle" checked style="width: 18px; height: 18px;">
+                <span>🥉 Play 3rd Place Match (Bronze Medal)</span>
+              </label>
               <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
                 <input type="checkbox" id="tourney-bull-off-toggle" style="width: 18px; height: 18px;">
                 <span>Decide leg with Bull throw if no finish after N rounds</span>
@@ -440,6 +452,22 @@
           </div>
         </div>
 
+        <div id="tourney-boards-panel" class="card tourney-boards-panel">
+          <div class="tourney-boards-header">
+            <div>
+              <h3 style="margin: 0; font-size: 1.05rem;">📺 Parallel Boards</h3>
+              <div style="font-size: 0.8rem; color: var(--text-muted);">Run multiple matches at once with separate phones &amp; second screens</div>
+            </div>
+            <div style="display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: center;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-remove-board">− Board</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-add-board">+ Add Board</button>
+              <button type="button" class="btn btn-blue btn-sm" id="btn-open-overview-tv">🏆 Overview TV</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-boards-connect-qr">📱 Connect Devices</button>
+            </div>
+          </div>
+          <div id="tourney-boards-grid" class="tourney-boards-grid"></div>
+        </div>
+
         <div id="tourney-groups-container"></div>
 
         <div id="tourney-advance-box" style="text-align: center; margin: 1.5rem 0; display: none;">
@@ -448,7 +476,7 @@
             <select id="tourney-advance-strategy" class="form-control" style="width: auto; min-width: 280px; display: inline-block;">
               <option value="crossover" selected>🔀 Crossover (A1 vs B2, B1 vs A2 - Opposite Halves)</option>
               <option value="seeded">🏅 Seeded by Group Record (Best 1st vs Worst 2nd)</option>
-              <option value="random">🎲 Random Draw (Group Winners vs Runners-up)</option>
+              <option value="random">🎲 Random Draw (Tiered, Avoids Same-Group R1)</option>
             </select>
           </div>
           <div>
@@ -482,6 +510,7 @@
               <span id="insp-visit-badge" class="insp-visit-pill">No Active Match</span>
             </div>
             <div class="insp-header-actions">
+              <select id="insp-board-select" class="form-control" style="width: auto; padding: 0.25rem 0.5rem; font-size: 0.85rem; display: none;" title="Select Board"></select>
               <button class="btn btn-secondary btn-sm" id="insp-btn-fit" title="Toggle Fit / Fill">⤢ Fill</button>
               <button class="btn btn-secondary btn-sm" id="insp-btn-refresh-history">↻ Refresh</button>
               <button class="btn btn-secondary btn-sm" id="insp-btn-reset-turn">🔄 Reset Turn</button>
@@ -585,7 +614,9 @@
       <div id="sp-waiting-url-hint" style="font-size: 0.95rem; color: var(--accent-gold); margin-top: 0.5rem;"></div>
     </div>
 
+    <div id="sp-board-badge" class="sp-board-badge" style="display: none;">Board 1</div>
     <div id="sp-bulloff-banner" class="sp-bulloff-banner" style="display: none;"></div>
+    <div id="sp-finish-banner" class="sp-finish-banner" style="display: none;"></div>
 
     <main id="spectator-scoreboard-main" class="display-main" style="display: none;">
       <div class="hist-col hist-left" id="sp-p1-hist" aria-label="Player 1 recent throws"></div>
@@ -645,6 +676,7 @@
     </div>
 
     <div class="sp-corner-controls">
+      <button class="btn btn-secondary btn-sm" id="sp-btn-switch-board" style="display: none;">Board 1 ▾</button>
       <button class="btn btn-secondary btn-sm" id="btn-toggle-bust-anim" title="Toggle Bowling Bust Animation">🎬 Animation: ON</button>
       <button class="btn btn-secondary btn-sm" id="btn-toggle-fullscreen">⛶ Fullscreen</button>
     </div>
@@ -658,7 +690,10 @@
         <div style="font-size: 3.5rem; margin-bottom: 0.5rem;">🎯</div>
         <h3>Waiting for Active Match</h3>
         <p>Start a quick match or tournament fixture on your computer to score from your phone.</p>
-        <div class="remote-waiting-pulse">Ready & Connected</div>
+        <div style="display: flex; gap: 0.5rem; justify-content: center; align-items: center; flex-wrap: wrap;">
+          <button type="button" class="btn btn-secondary btn-sm" id="rem-waiting-board-btn" style="display: none;">Board 1 ▾</button>
+          <div class="remote-waiting-pulse">Ready &amp; Connected</div>
+        </div>
       </div>
     </div>
 
@@ -682,7 +717,10 @@
       <div class="remote-score-header-multi" id="remote-score-header-multi" style="display: none;"></div>
 
       <div class="rem-turn-bar">
-        <span id="rem-turn-indicator" class="rem-turn-indicator">Player 1's Turn</span>
+        <div style="display: flex; gap: 0.45rem; align-items: center;">
+          <button type="button" class="btn btn-secondary btn-sm" id="rem-board-btn" style="display: none; font-size: 0.78rem; padding: 2px 8px;">Board 1 ▾</button>
+          <span id="rem-turn-indicator" class="rem-turn-indicator">Player 1's Turn</span>
+        </div>
         <div style="display: flex; gap: 0.5rem; align-items: center;">
           <span id="rem-camera-badge" class="btn btn-secondary btn-sm" style="font-size: 0.8rem; padding: 2px 8px;" title="Live Camera phone capture status">📷 Cam: 0/3</span>
           <button class="btn btn-secondary btn-sm" id="rem-btn-undo">↩ Undo</button>
@@ -819,7 +857,10 @@
         <div class="rem-overlay-content" style="text-align: center;">
           <h2 id="rem-finish-winner" style="color: var(--accent-gold); margin-bottom: 0.5rem;">🎉 MATCH FINISHED!</h2>
           <div id="rem-finish-summary" style="font-size: 1.2rem; font-weight: 700; margin-bottom: 1.5rem;">3 - 1</div>
-          <button class="btn btn-primary btn-lg" id="rem-btn-finish-ok" style="width: 100%;">Continue</button>
+          <div style="display: flex; flex-direction: column; gap: 0.6rem;">
+            <button class="btn btn-primary btn-lg" id="rem-btn-finish-ok" style="width: 100%;">Continue &amp; Record Result</button>
+            <button class="btn btn-secondary" id="rem-btn-finish-undo" style="width: 100%;">↩ Undo Winning Dart</button>
+          </div>
         </div>
       </div>
 
@@ -846,6 +887,7 @@
     <!-- Topbar -->
     <div class="cam-topbar">
       <div style="display: flex; gap: 0.5rem; align-items: center; overflow: hidden;">
+        <button type="button" class="btn btn-secondary btn-sm" id="cam-board-btn" style="display: none; font-size: 0.75rem; padding: 0.2rem 0.5rem;">Board 1 ▾</button>
         <span id="cam-status-badge" class="cam-badge cam-badge-ready">🟢 Connecting...</span>
         <span id="cam-visit-key-badge" style="font-size: 0.75rem; color: var(--text-muted); font-family: monospace;">Match - L1 V1</span>
       </div>
@@ -1066,6 +1108,10 @@
             🎲 Coin Toss / Random
           </button>
         </div>
+        <label id="starter-stay-wrap" style="display: none; align-items: center; justify-content: center; gap: 0.5rem; margin-top: 1rem; font-size: 0.88rem; color: var(--text-muted); cursor: pointer;">
+          <input type="checkbox" id="starter-stay-on-dashboard" checked style="width: 16px; height: 16px;">
+          <span>Launch directly to Board (stay on Tournament Dashboard)</span>
+        </label>
       </div>
     </div>
   </div>
@@ -1084,6 +1130,11 @@
         <div style="font-size: 0.9rem; color: var(--text-muted); margin-bottom: 1rem;">
           Confirm or modify game rules for this specific match before playing:
         </div>
+        <div class="form-group">
+          <label for="tms-board-select">Assign to Board</label>
+          <select id="tms-board-select" class="form-control"></select>
+        </div>
+        <div id="tms-conflict-warning" style="display: none; background: rgba(227, 179, 65, 0.14); border: 1px solid var(--accent-gold); color: var(--accent-gold); border-radius: 6px; padding: 0.55rem 0.75rem; margin-bottom: 0.9rem; font-size: 0.85rem; font-weight: 600;"></div>
         <div class="form-row">
           <div class="form-group">
             <label for="tms-game-type">Game</label>
@@ -1174,7 +1225,9 @@
         <button class="btn btn-secondary" id="btn-finish-save-csv">📥 Save Results (CSV)</button>
         <button class="btn btn-secondary" id="btn-finish-save-json">💾 Save JSON</button>
         <button class="btn btn-gold" id="btn-finish-save-plot">🖼️ Save Plot (PNG)</button>
-        <button class="btn btn-primary btn-lg" id="btn-finish-modal-ok">Continue</button>
+        <button class="btn btn-secondary" id="btn-finish-modal-undo">↩ Undo Winning Dart</button>
+        <button class="btn btn-secondary" id="btn-finish-modal-close" style="display: none;">← Dashboard</button>
+        <button class="btn btn-primary btn-lg" id="btn-finish-modal-ok">Continue &amp; Record</button>
       </div>
     </div>
   </div>
@@ -1187,12 +1240,12 @@
       </div>
       <div class="modal-body" style="padding: 1.5rem; max-height: 80vh; overflow-y: auto;">
         <p style="color: var(--text-muted); margin-bottom: 1.25rem;">
-          No checkout after <strong id="bo-rounds-count" style="color: #fff;">15</strong> rounds. Throw for the Bull to decide this leg!
+          No checkout after <strong id="bo-rounds-count" style="color: var(--text-main);">15</strong> rounds. Throw for the Bull to decide this leg!
         </p>
 
         <div id="bo-players-grid" class="bo-players-grid"></div>
 
-        <div id="bo-status-msg" style="min-height: 24px; font-weight: 700; margin-bottom: 1.25rem; font-size: 1.05rem; color: #fff;"></div>
+        <div id="bo-status-msg" style="min-height: 24px; font-weight: 700; margin-bottom: 1.25rem; font-size: 1.05rem; color: var(--text-main);"></div>
 
         <div id="bo-actions-row" style="display: flex; justify-content: center; gap: 0.65rem; flex-wrap: wrap;"></div>
       </div>
@@ -1207,17 +1260,20 @@
         <button class="btn btn-secondary btn-sm" id="btn-close-connect-phone">✕</button>
       </div>
       <div class="modal-body" style="padding: 1.25rem 1.5rem;">
-        <!-- Two QR Code Tabs -->
+        <!-- Four QR Code Tabs -->
         <div class="qr-modal-tabs">
-          <button class="qr-modal-tab active" id="tab-qr-remote">📱 1. Remote Scorer Keypad</button>
-          <button class="qr-modal-tab" id="tab-qr-camera">📷 2. Dartboard Camera <span class="qr-badge-https">HTTPS</span></button>
+          <button class="qr-modal-tab active" id="tab-qr-remote">📱 Remote</button>
+          <button class="qr-modal-tab" id="tab-qr-display">📺 2nd Screen</button>
+          <button class="qr-modal-tab" id="tab-qr-overview">🏆 Overview TV</button>
+          <button class="qr-modal-tab" id="tab-qr-camera">📷 Camera <span class="qr-badge-https">HTTPS</span></button>
         </div>
+        <div id="phone-board-pills" class="phone-board-pills" style="display: none;"></div>
 
         <div id="phone-connect-online">
-          <div id="phone-file-protocol-tip" style="display: none; background: rgba(227, 179, 65, 0.12); border: 1px solid var(--accent-gold); border-radius: 6px; padding: 0.6rem 0.8rem; margin-bottom: 0.85rem; font-size: 0.85rem; color: #fff; text-align: left;">
+          <div id="phone-file-protocol-tip" style="display: none; background: rgba(227, 179, 65, 0.12); border: 1px solid var(--accent-gold); border-radius: 6px; padding: 0.6rem 0.8rem; margin-bottom: 0.85rem; font-size: 0.85rem; color: var(--text-main); text-align: left;">
             💡 Opened via <code>file://</code>. Connected to local server! For fastest full-screen experience, you can also open <a href="http://localhost:8000" target="_blank" style="color: var(--accent-gold); font-weight: 700; text-decoration: underline;">http://localhost:8000</a> on this PC.
           </div>
-          <div id="phone-camera-tip" style="display: none; background: rgba(88, 166, 255, 0.12); border: 1px solid var(--accent-blue); border-radius: 6px; padding: 0.6rem 0.8rem; margin-bottom: 0.85rem; font-size: 0.85rem; color: #fff; text-align: left;">
+          <div id="phone-camera-tip" style="display: none; background: rgba(88, 166, 255, 0.12); border: 1px solid var(--accent-blue); border-radius: 6px; padding: 0.6rem 0.8rem; margin-bottom: 0.85rem; font-size: 0.85rem; color: var(--text-main); text-align: left;">
             🔒 <strong>Mobile Camera Note:</strong> Mobile browsers require HTTPS to open the camera. Accept the self-signed local certificate prompt on your phone (tap <em>Advanced → Proceed</em>).
           </div>
           <p id="phone-qr-instructions" style="color: var(--text-muted); margin-bottom: 0.5rem; font-size: 0.92rem;">
@@ -1237,7 +1293,7 @@
           <p style="color: var(--text-muted); font-size: 0.9rem; line-height: 1.5; margin-bottom: 0.75rem;">
             <strong>Step 1:</strong> Start the local Python server in your terminal:
           </p>
-          <pre style="background: var(--bg-input); padding: 0.75rem; border-radius: 6px; font-size: 0.95rem; color: #fff; margin-bottom: 1rem; border: 1px solid var(--border);">python3 server.py</pre>
+          <pre style="background: var(--bg-input); padding: 0.75rem; border-radius: 6px; font-size: 0.95rem; color: var(--text-main); margin-bottom: 1rem; border: 1px solid var(--border);">python3 server.py</pre>
           <p style="color: var(--text-muted); font-size: 0.9rem; line-height: 1.5; margin-bottom: 0.5rem;">
             <strong>Step 2:</strong> Open Darts Counter in your computer's browser at:
           </p>
@@ -1254,25 +1310,78 @@
   </div>
 
 
+  <!-- ==================== SHARED BOARD PICKER OVERLAY ==================== -->
+  <div id="board-picker-overlay" class="modal-overlay" style="display: none; z-index: 2500;">
+    <div class="modal-content" style="max-width: 520px; width: 94%;">
+      <div class="modal-header">
+        <h3 style="margin: 0;">🎯 Select Board</h3>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-close-board-picker">✕</button>
+      </div>
+      <div class="modal-body" style="padding: 1.25rem;">
+        <div id="board-picker-notice" style="display: none; margin-bottom: 0.75rem; padding: 0.5rem 0.75rem; border-radius: 6px; border: 1px solid var(--accent-gold); color: var(--accent-gold); font-size: 0.85rem;"></div>
+        <div id="board-picker-list" class="board-picker-list"></div>
+        <div style="margin-top: 1rem; text-align: center;">
+          <button type="button" class="btn btn-blue btn-sm" id="board-picker-overview-link" style="display: none;">🏆 Open Tournament Overview TV</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== TOURNAMENT OVERVIEW TV SCREEN ==================== -->
+  <div id="overview-screen" style="display: none;" data-view="all">
+    <header class="ov-header">
+      <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+        <h1 id="ov-title" style="font-size: 1.35rem; margin: 0;">🏆 Live Tournament Overview</h1>
+        <div id="ov-meta" style="display: flex; gap: 0.45rem; flex-wrap: wrap;"></div>
+      </div>
+      <div style="display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap;">
+        <button type="button" class="btn btn-secondary btn-sm active" id="ov-tab-all">All</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="ov-tab-boards">Live Boards</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="ov-tab-bracket">Standings &amp; Bracket</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="ov-btn-fullscreen">⛶ Fullscreen</button>
+      </div>
+    </header>
+    <main class="ov-main">
+      <section class="ov-section-boards">
+        <div id="ov-boards-grid" class="ov-boards-grid"></div>
+      </section>
+      <section class="ov-section-tourney">
+        <div id="ov-no-tournament" class="card" style="display: none; text-align: center; color: var(--text-muted);">
+          No active tournament. Start a tournament on the Main PC to view standings and brackets here.
+        </div>
+        <div id="ov-groups-container"></div>
+        <div id="ov-bracket-container" class="card" style="display: none; margin-top: 1.25rem;">
+          <h3 style="margin-bottom: 1rem;">🌳 Knockout Bracket Tree</h3>
+          <div class="bracket-container" id="ov-bracket-tree-view"></div>
+        </div>
+        <div id="ov-repechage-container" class="card" style="display: none; margin-top: 1.25rem;">
+          <h3 style="margin-bottom: 1rem;">🎯 Repechage Bracket</h3>
+          <div class="bracket-container" id="ov-repechage-tree-view"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
   <!-- ==================== SCRIPTS ==================== -->
   <!-- Engine Modules -->
-  <script src="js/engine/checkouts.js?v=10"></script>
-  <script src="js/engine/match.js?v=10"></script>
-  <script src="js/engine/tournament.js?v=10"></script>
-  <script src="js/sync.js?v=10"></script>
+  <script src="js/engine/checkouts.js?v=11"></script>
+  <script src="js/engine/match.js?v=11"></script>
+  <script src="js/engine/tournament.js?v=11"></script>
+  <script src="js/sync.js?v=11"></script>
 
   <!-- App Core -->
-  <script src="js/app.js?v=10"></script>
+  <script src="js/app.js?v=11"></script>
 
   <!-- UI Modules -->
-  <script src="js/ui/spectator.js?v=10"></script>
-  <script src="js/ui/scorer.js?v=10"></script>
-  <script src="js/ui/keypad.js?v=10"></script>
-  <script src="js/ui/tournament.js?v=10"></script>
-  <script src="js/ui/modals.js?v=10"></script>
-  <script src="js/ui/remote.js?v=10"></script>
-  <script src="js/ui/camera.js?v=10"></script>
-  <script src="js/ui/inspector.js?v=10"></script>
+  <script src="js/ui/spectator.js?v=11"></script>
+  <script src="js/ui/scorer.js?v=11"></script>
+  <script src="js/ui/keypad.js?v=11"></script>
+  <script src="js/ui/tournament.js?v=11"></script>
+  <script src="js/ui/modals.js?v=11"></script>
+  <script src="js/ui/remote.js?v=11"></script>
+  <script src="js/ui/camera.js?v=11"></script>
+  <script src="js/ui/inspector.js?v=11"></script>
+  <script src="js/ui/overview.js?v=11"></script>
 
   <!-- Bootstrap -->
   <script>

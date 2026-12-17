@@ -42,7 +42,8 @@ App.initCamera = function() {
   if (remoteScreen) remoteScreen.style.display = "none";
   if (cameraScreen) cameraScreen.style.display = "flex";
 
-  const sync = new SyncHub(false);
+  const initialBoardId = App.getUrlBoardId ? App.getUrlBoardId() : null;
+  const sync = new SyncHub(false, { mode: "board", boardId: initialBoardId });
   App.sync = sync;
 
   // Active match/visit state (stays disarmed until first GAME_STATE arrives)
@@ -53,6 +54,8 @@ App.initCamera = function() {
   let currentVisitNumber = 1;
   let activeVisitKey = "";
   let previousVisitKey = "";
+  let boardClient = null;
+  const getActiveBoardId = () => (boardClient ? boardClient.getBoardId() : (initialBoardId || "1"));
 
   // Detection parameters (2 user knobs + tested constants)
   let sensitivity = parseFloat(localStorage.getItem("cam_v2_move_sens")) || 0.0008;
@@ -186,7 +189,21 @@ App.initCamera = function() {
     updateVisitDisplay();
   }
 
+  let visitGen = 0;
+  const inFlightUploads = {};
+  let startCameraSeq = 0;
+
+  function abortSlotUpload(slot) {
+    const ctrl = inFlightUploads[slot];
+    if (ctrl) {
+      delete inFlightUploads[slot];
+      try { ctrl.abort(); } catch (e) {}
+    }
+  }
+
   function resetVisit(keepStatus = false) {
+    visitGen++;
+    Object.keys(inFlightUploads).forEach(abortSlotUpload);
     capturedThumbs[0] = null;
     capturedThumbs[1] = null;
     capturedThumbs[2] = null;
@@ -234,7 +251,7 @@ App.initCamera = function() {
     if (!visitKey) return;
     const base = (sync && sync.serverBase) || "";
     try {
-      const res = await fetch(`${base}/api/camera/state?visitKey=${encodeURIComponent(visitKey)}`, { cache: "no-store" });
+      const res = await fetch(`${base}/api/camera/state?visitKey=${encodeURIComponent(visitKey)}&board=${encodeURIComponent(getActiveBoardId())}`, { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       if (data.visitKey !== activeVisitKey || !Array.isArray(data.thumbs)) return;
@@ -271,6 +288,7 @@ App.initCamera = function() {
   }
 
   async function startCamera(deviceId = null) {
+    const mySeq = ++startCameraSeq;
     cameraError = "";
     updateStatus("Connecting camera...", "waiting");
     updateDebugBar("starting");
@@ -310,10 +328,16 @@ App.initCamera = function() {
     }
 
     if (!stream) {
+      if (mySeq !== startCameraSeq) return;
       const reason = lastErr && lastErr.name ? ` (${lastErr.name})` : "";
       cameraError = `❌ Camera Blocked/Unavailable${reason}`;
       updateStatus(cameraError, "error");
       updateDebugBar(lastErr ? `${lastErr.name}: ${lastErr.message}` : "no stream");
+      return;
+    }
+
+    if (mySeq !== startCameraSeq) {
+      stream.getTracks().forEach(t => t.stop());
       return;
     }
 
@@ -383,6 +407,7 @@ App.initCamera = function() {
     if (previewTimer) return;
     previewTimer = setInterval(() => {
       if (previewInFlight || !video || !video.videoWidth || video.readyState < 2 || video.paused) return;
+      if (boardClient && boardClient.hasSelectedBoard && !boardClient.hasSelectedBoard()) return;
       const scale = Math.min(1, 480 / video.videoWidth);
       const pw = Math.max(1, Math.round(video.videoWidth * scale));
       const ph = Math.max(1, Math.round(video.videoHeight * scale));
@@ -397,7 +422,7 @@ App.initCamera = function() {
         const base = (sync && sync.serverBase) || "";
         const ctrl = new AbortController();
         const t = setTimeout(() => ctrl.abort(), 1500);
-        fetch(`${base}/api/camera/preview`, {
+        fetch(`${base}/api/camera/preview?board=${encodeURIComponent(getActiveBoardId())}`, {
           method: "POST",
           headers: { "Content-Type": "image/jpeg" },
           body: blob,
@@ -692,6 +717,7 @@ App.initCamera = function() {
     updateStatus(`📸 Dart ${targetSlot}/3 Staged (Saved after score)`, "capture");
 
     const payload = {
+      boardId: getActiveBoardId(),
       visitKey: activeVisitKey,
       matchId: currentMatchId,
       legIndex: currentLegIndex,
@@ -703,7 +729,10 @@ App.initCamera = function() {
     };
 
     const base = (sync && sync.serverBase) || "";
+    abortSlotUpload(targetSlot);
     const controller = new AbortController();
+    inFlightUploads[targetSlot] = controller;
+    const myGen = visitGen;
     const timeout = setTimeout(() => controller.abort(), 4000);
 
     fetch(`${base}/api/capture`, {
@@ -713,6 +742,8 @@ App.initCamera = function() {
       signal: controller.signal
     }).then(res => {
       clearTimeout(timeout);
+      if (inFlightUploads[targetSlot] === controller) delete inFlightUploads[targetSlot];
+      if (myGen !== visitGen || controller.signal.aborted) return;
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
       if (payload.visitKey === activeVisitKey) {
         localOnlySlots[targetSlot - 1] = false;
@@ -727,6 +758,8 @@ App.initCamera = function() {
       }
     }).catch(() => {
       clearTimeout(timeout);
+      if (inFlightUploads[targetSlot] === controller) delete inFlightUploads[targetSlot];
+      if (controller.signal.aborted || myGen !== visitGen) return;
       queueOfflineFallback(payload, targetSlot);
     });
   }
@@ -751,20 +784,26 @@ App.initCamera = function() {
     isFlushingFallbacks = true;
     const base = (sync && sync.serverBase) || "";
     for (const item of [...fallbackQueue]) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
       try {
         const r = await fetch(`${base}/api/capture`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(item)
+          body: JSON.stringify(item),
+          signal: controller.signal
         });
-        if (r.ok) {
+        if (r.ok || (r.status >= 400 && r.status < 500)) {
           const idx = fallbackQueue.findIndex(q => q.visitKey === item.visitKey && q.dartIndex === item.dartIndex);
           if (idx !== -1) fallbackQueue.splice(idx, 1);
-          if (item.visitKey === activeVisitKey && item.dartIndex >= 1 && item.dartIndex <= 3) {
+          if (r.ok && item.visitKey === activeVisitKey && item.dartIndex >= 1 && item.dartIndex <= 3) {
             localOnlySlots[item.dartIndex - 1] = false;
           }
         }
-      } catch (e) {}
+      } catch (e) {
+      } finally {
+        clearTimeout(timeout);
+      }
     }
     if (fallbackNotice) fallbackNotice.style.display = fallbackQueue.length > 0 ? "block" : "none";
     isFlushingFallbacks = false;
@@ -871,7 +910,7 @@ App.initCamera = function() {
         fetch(`${base}/api/camera/reset`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ visitKey: activeVisitKey })
+          body: JSON.stringify({ visitKey: activeVisitKey, boardId: getActiveBoardId() })
         }).catch(() => {});
       });
     }
@@ -882,6 +921,7 @@ App.initCamera = function() {
       if (btnDel) {
         btnDel.addEventListener("click", (e) => {
           e.stopPropagation();
+          abortSlotUpload(i);
           capturedThumbs[i - 1] = null;
           localOnlySlots[i - 1] = false;
           App.purgeFallbackQueue(fallbackQueue, activeVisitKey, i);
@@ -894,7 +934,7 @@ App.initCamera = function() {
           fetch(`${base}/api/camera/reset`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ visitKey: activeVisitKey, dartIndex: i })
+            body: JSON.stringify({ visitKey: activeVisitKey, dartIndex: i, boardId: getActiveBoardId() })
           }).catch(() => {});
         });
       }
@@ -957,10 +997,26 @@ App.initCamera = function() {
   }
 
   initUIListeners();
+  boardClient = App.initBoardClient ? App.initBoardClient(sync, {
+    screen: "camera",
+    badgeEls: [document.getElementById("cam-board-btn")],
+    onBoardChange: () => {
+      matchActive = false;
+      wasFinished = false;
+      currentMatchId = "";
+      activeVisitKey = "";
+      previousVisitKey = "";
+      hasDartsInBoard = false;
+      resetVisit(true);
+      updateStatus("⏳ Waiting for active match...", "waiting");
+    }
+  }) : null;
   sync.onState(onGameState);
   sync.onCamera((payload) => {
     if (!payload) return;
     if (payload.reset && (!payload.visitKey || payload.visitKey === activeVisitKey)) {
+      App.purgeFallbackQueue(fallbackQueue, payload.visitKey || activeVisitKey, null);
+      if (fallbackNotice) fallbackNotice.style.display = fallbackQueue.length > 0 ? "block" : "none";
       resetVisit(true);
       updateStatus(matchActive ? "🟢 Armed (Dart 1/3)" : "⏳ Waiting for active match...", matchActive ? "ready" : "waiting");
       return;

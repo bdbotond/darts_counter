@@ -10,11 +10,12 @@ App.initRemote = function() {
   if (spectatorScreen) spectatorScreen.style.display = "none";
   if (remoteScreen) remoteScreen.style.display = "flex";
 
-  const sync = new SyncHub(false);
+  const initialBoardId = App.getUrlBoardId ? App.getUrlBoardId() : null;
+  const sync = new SyncHub(false, { mode: "board", boardId: initialBoardId });
   App.sync = sync;
 
   let currentState = null;
-  let wasBullOffDue = false;
+  let bullOffKey = "";
   let remoteNumVal = "";
   let remoteSelectedDoubleAttempts = 0;
   let remoteDartsCount = 3;
@@ -79,7 +80,7 @@ App.initRemote = function() {
     },
     onCameraEarlyEnd: (payload) => {
       if (sync && currentState) {
-        sync.sendCamera({ visitKey: currentState.activeVisitKey, ...payload });
+        sync.sendCamera({ visitKey: currentState.activeVisitKey, ...payload }, boardClient.getBoardId());
       }
     },
     onSubmit: ({ total, dartsCount, doubleAttempts, dartBreakdown }) => {
@@ -87,11 +88,13 @@ App.initRemote = function() {
       if (currentState.isBullOffDue) return false;
       sync.sendAction({
         type: "VISIT",
+        matchId: currentState.id,
+        historyLength: currentState.historyLength,
         score: total,
         dartsCount,
         doubleAttempts,
         dartBreakdown
-      });
+      }, boardClient.getBoardId());
       return true;
     }
   });
@@ -116,21 +119,23 @@ App.initRemote = function() {
   function renderRemoteBullOff(state) {
     if (!elBoPlayersGrid || !elBoActionsRow) return;
     const players = App.getMatchPlayers(state);
-    boThrows = new Array(players.length).fill(null);
-    if (elBoStatus) elBoStatus.textContent = "Record each player's throw at the Bull:";
+    boThrows = Array.isArray(state.bullOffThrows) && state.bullOffThrows.length === players.length
+      ? [...state.bullOffThrows]
+      : new Array(players.length).fill(null);
 
     elBoPlayersGrid.innerHTML = "";
     players.forEach((name, idx) => {
+      const curVal = boThrows[idx];
       const col = document.createElement("div");
       col.className = "rem-bo-player-col";
       col.innerHTML = `
         <div style="font-weight: 700; margin-bottom: 0.4rem;">${App.escapeHtml(name)}</div>
         <div style="display: flex; flex-direction: column; gap: 0.35rem;">
-          <button type="button" class="btn btn-secondary btn-sm rem-bo-throw-btn" data-pidx="${idx}" data-val="0">Miss (0)</button>
-          <button type="button" class="btn btn-secondary btn-sm rem-bo-throw-btn" data-pidx="${idx}" data-val="25">Outer (25)</button>
-          <button type="button" class="btn btn-secondary btn-sm rem-bo-throw-btn" data-pidx="${idx}" data-val="50">Bull (50)</button>
+          <button type="button" class="btn btn-secondary btn-sm rem-bo-throw-btn ${curVal === 0 ? "selected" : ""}" data-pidx="${idx}" data-val="0">Miss (0)</button>
+          <button type="button" class="btn btn-secondary btn-sm rem-bo-throw-btn ${curVal === 25 ? "selected" : ""}" data-pidx="${idx}" data-val="25">Outer (25)</button>
+          <button type="button" class="btn btn-secondary btn-sm rem-bo-throw-btn ${curVal === 50 ? "selected" : ""}" data-pidx="${idx}" data-val="50">Bull (50)</button>
         </div>
-        <div style="margin-top: 0.35rem; font-size: 0.82rem;">Throw: <strong id="rem-bo-val-${idx}">-</strong></div>
+        <div style="margin-top: 0.35rem; font-size: 0.82rem;">Throw: <strong id="rem-bo-val-${idx}">${curVal !== null && curVal !== undefined ? curVal : "-"}</strong></div>
       `;
       col.querySelectorAll(".rem-bo-throw-btn").forEach(btn => {
         btn.addEventListener("click", () => {
@@ -141,11 +146,18 @@ App.initRemote = function() {
           const valEl = document.getElementById(`rem-bo-val-${idx}`);
           if (valEl) valEl.textContent = String(val);
           evaluateBullOffState();
-          sync.sendAction({ type: "BULL_OFF_THROW", playerIndex: idx, val });
+          sync.sendAction({
+            type: "BULL_OFF_THROW",
+            matchId: state.id,
+            legIndex: state.currentLegIndex,
+            playerIndex: idx,
+            val
+          }, boardClient.getBoardId());
         });
       });
       elBoPlayersGrid.appendChild(col);
     });
+    evaluateBullOffState();
 
     elBoActionsRow.innerHTML = "";
     players.forEach((name, idx) => {
@@ -153,22 +165,58 @@ App.initRemote = function() {
       legBtn.type = "button";
       legBtn.className = "btn btn-primary";
       legBtn.textContent = `Award Leg: ${name}`;
-      legBtn.addEventListener("click", () => sync.sendAction({ type: "BULL_OFF_RESOLVE", winnerIndex: idx, decideEntireMatch: false }));
+      legBtn.addEventListener("click", () => sync.sendAction({
+        type: "BULL_OFF_RESOLVE",
+        matchId: state.id,
+        legIndex: state.currentLegIndex,
+        winnerIndex: idx,
+        decideEntireMatch: false
+      }, boardClient.getBoardId()));
       elBoActionsRow.appendChild(legBtn);
 
       const matchBtn = document.createElement("button");
       matchBtn.type = "button";
       matchBtn.className = "btn btn-gold btn-sm";
       matchBtn.textContent = `🏆 Award Match: ${name}`;
-      matchBtn.addEventListener("click", () => sync.sendAction({ type: "BULL_OFF_RESOLVE", winnerIndex: idx, decideEntireMatch: true }));
+      matchBtn.addEventListener("click", () => sync.sendAction({
+        type: "BULL_OFF_RESOLVE",
+        matchId: state.id,
+        legIndex: state.currentLegIndex,
+        winnerIndex: idx,
+        decideEntireMatch: true
+      }, boardClient.getBoardId()));
       elBoActionsRow.appendChild(matchBtn);
     });
   }
 
+  function resetRemoteInputs() {
+    remoteNumVal = "";
+    remoteSelectedDoubleAttempts = 0;
+    remoteDartsCount = 3;
+    if (elDartsCountSel) elDartsCountSel.value = "3";
+    document.querySelectorAll(".rem-dbl-btn").forEach((b, idx) => {
+      if (idx === 0) b.classList.add("selected");
+      else b.classList.remove("selected");
+    });
+    updateNumpadDisplay();
+    if (keypadCtrl && keypadCtrl.reset) keypadCtrl.reset();
+  }
+
   function renderRemoteState(state) {
+    const prevKey = currentState ? `${currentState.id}:${currentState.activeVisitKey}` : "";
+    const nextKey = state ? `${state.id}:${state.activeVisitKey}` : "";
+    if (prevKey && nextKey !== prevKey) {
+      const dblOv = document.getElementById("rem-double-confirm-overlay");
+      if (dblOv) dblOv.style.display = "none";
+      resetRemoteInputs();
+    }
     currentState = state;
     if (!state || !state.id || state.active === false) {
       App.currentVisitKey = "";
+      bullOffKey = "";
+      resetRemoteInputs();
+      const curBid = boardClient ? boardClient.getBoardId() : (App.focusedBoardId || "1");
+      if (App.updateCameraBadge) App.updateCameraBadge({ boardId: curBid, capturedDarts: 0, thumbs: [null, null, null] });
       if (elWaiting) elWaiting.style.display = "flex";
       if (elContent) elContent.style.display = "none";
       return;
@@ -223,7 +271,12 @@ App.initRemote = function() {
           <div class="rem-checkout">${checkouts[idx] ? `🎯 ${App.escapeHtml(checkouts[idx])}` : ""}</div>
         `;
         box.addEventListener("click", () => {
-          sync.sendAction({ type: "SET_STARTER", playerIndex: idx });
+          sync.sendAction({
+            type: "SET_STARTER",
+            matchId: state.id,
+            historyLength: state.historyLength,
+            playerIndex: idx
+          }, boardClient.getBoardId());
         });
         frag.appendChild(box);
       });
@@ -249,18 +302,20 @@ App.initRemote = function() {
       }
     }
 
-    // Bull-off overlay
+    // Bull-off overlay (keyed by boardId + matchId + legIndex)
     if (elBullOffCard) {
       if (state.isBullOffDue) {
-        if (!wasBullOffDue) {
+        const nextBoKey = `${state.boardId || boardClient.getBoardId()}:${state.id}:${state.currentLegIndex}`;
+        if (nextBoKey !== bullOffKey || Array.isArray(state.bullOffThrows)) {
+          bullOffKey = nextBoKey;
           renderRemoteBullOff(state);
         }
         elBullOffCard.style.display = "flex";
       } else {
+        bullOffKey = "";
         elBullOffCard.style.display = "none";
       }
     }
-    wasBullOffDue = Boolean(state.isBullOffDue);
 
     // Finish overlay
     if (elFinishCard) {
@@ -306,12 +361,14 @@ App.initRemote = function() {
       const dartsUsed = (!finalBust && isCheckout && dCount < finalDblAttempts) ? finalDblAttempts : dCount;
       sync.sendAction({
         type: "VISIT",
+        matchId: currentState.id,
+        historyLength: currentState.historyLength,
         score: finalBust ? 0 : num,
         enteredScore: num,
         dartsCount: dartsUsed,
         doubleAttempts: finalDblAttempts,
         bust: finalBust
-      });
+      }, boardClient.getBoardId());
 
       remoteNumVal = "";
       remoteSelectedDoubleAttempts = 0;
@@ -363,12 +420,14 @@ App.initRemote = function() {
     // Top player boxes: click to set starter if at start of match
     if (elP1Box) {
       elP1Box.addEventListener("click", () => {
-        sync.sendAction({ type: "SET_STARTER", playerIndex: 0 });
+        if (!currentState) return;
+        sync.sendAction({ type: "SET_STARTER", matchId: currentState.id, historyLength: currentState.historyLength, playerIndex: 0 }, boardClient.getBoardId());
       });
     }
     if (elP2Box) {
       elP2Box.addEventListener("click", () => {
-        sync.sendAction({ type: "SET_STARTER", playerIndex: 1 });
+        if (!currentState) return;
+        sync.sendAction({ type: "SET_STARTER", matchId: currentState.id, historyLength: currentState.historyLength, playerIndex: 1 }, boardClient.getBoardId());
       });
     }
 
@@ -446,7 +505,8 @@ App.initRemote = function() {
     const btnUndo = document.getElementById("rem-btn-undo");
     if (btnUndo) {
       btnUndo.addEventListener("click", () => {
-        sync.sendAction({ type: "UNDO" });
+        if (!currentState) return;
+        sync.sendAction({ type: "UNDO", matchId: currentState.id, historyLength: currentState.historyLength }, boardClient.getBoardId());
       });
     }
 
@@ -469,18 +529,46 @@ App.initRemote = function() {
     // --- 3-Dart Keypad Mode Listeners ---
     keypadCtrl.init();
 
-    // --- Finish Confirmation ---
+    // --- Finish Confirmation & Undo-after-win ---
     if (elBtnFinishOk) {
       elBtnFinishOk.addEventListener("click", () => {
-        sync.sendAction({ type: "FINISH_OK" });
+        if (!currentState) return;
+        sync.sendAction({ type: "FINISH_OK", matchId: currentState.id }, boardClient.getBoardId());
+      });
+    }
+    const elBtnFinishUndo = document.getElementById("rem-btn-finish-undo");
+    if (elBtnFinishUndo) {
+      elBtnFinishUndo.addEventListener("click", () => {
+        if (!currentState) return;
+        sync.sendAction({ type: "UNDO", matchId: currentState.id, historyLength: currentState.historyLength }, boardClient.getBoardId());
       });
     }
   }
+
+  const boardClient = App.initBoardClient(sync, {
+    screen: "remote",
+    badgeEls: [
+      document.getElementById("rem-waiting-board-btn"),
+      document.getElementById("rem-board-btn")
+    ],
+    onBoardChange: (bid) => {
+      App.focusedBoardId = bid;
+      currentState = null;
+      bullOffKey = "";
+      resetRemoteInputs();
+      if (elWaiting) elWaiting.style.display = "flex";
+      if (elContent) elContent.style.display = "none";
+      ["rem-double-confirm-overlay", "rem-bulloff-overlay", "rem-finish-overlay"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = "none";
+      });
+      if (App.updateCameraBadge) App.updateCameraBadge({ boardId: bid, capturedDarts: 0, thumbs: [null, null, null] });
+    }
+  });
 
   initListeners();
   sync.onState(renderRemoteState);
   sync.onCamera((payload) => {
     if (App.updateCameraBadge) App.updateCameraBadge(payload);
   });
-  sync.request();
 };

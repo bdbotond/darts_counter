@@ -247,6 +247,10 @@ def test_modular_file_structure_and_syntax():
         "js/ui/keypad.js",
         "js/ui/tournament.js",
         "js/ui/modals.js",
+        "js/ui/remote.js",
+        "js/ui/camera.js",
+        "js/ui/inspector.js",
+        "js/ui/overview.js",
     ]
 
     for rel_path in required_files:
@@ -268,6 +272,10 @@ def test_modular_file_structure_and_syntax():
         "js/ui/keypad.js",
         "js/ui/tournament.js",
         "js/ui/modals.js",
+        "js/ui/remote.js",
+        "js/ui/camera.js",
+        "js/ui/inspector.js",
+        "js/ui/overview.js",
     ]:
         assert re.search(rf'<script src="{re.escape(script)}(?:\?v=\d+)?"></script>', html), f"index.html missing script tag for {script}"
 
@@ -787,8 +795,10 @@ def test_checkout_table_and_matchplay_deep_audit():
     tTie.start();
     const grp = tTie.groups[0];
 
-    // Fixture 1: g_A_m1 (Player1 vs Player2): Player1 wins 2-1
-    tTie.recordMatchResult('g_A_m1', {
+    const findFix = (a, b) => grp.matches.find(m => (m.player1 === a && m.player2 === b) || (m.player1 === b && m.player2 === a)).id;
+
+    // Fixture 1: Player1 vs Player2: Player1 wins 2-1
+    tTie.recordMatchResult(findFix('Player1', 'Player2'), {
       winner: 'Player1',
       legsP1: 2,
       legsP2: 1,
@@ -796,8 +806,8 @@ def test_checkout_table_and_matchplay_deep_audit():
       p2Stats: { totalScore: 750, totalDarts: 30, doubleAttempts: 3, doubleHits: 1 }  // avg 75.0
     });
 
-    // Fixture 2: g_A_m2 (Player1 vs Player3): Player3 wins 2-1 (legsP1: 1, legsP2: 2)
-    tTie.recordMatchResult('g_A_m2', {
+    // Fixture 2: Player1 vs Player3: Player3 wins 2-1 (legsP1: 1, legsP2: 2)
+    tTie.recordMatchResult(findFix('Player1', 'Player3'), {
       winner: 'Player3',
       legsP1: 1,
       legsP2: 2,
@@ -805,8 +815,8 @@ def test_checkout_table_and_matchplay_deep_audit():
       p2Stats: { totalScore: 700, totalDarts: 30, doubleAttempts: 4, doubleHits: 2 }  // P3: avg 70.0
     });
 
-    // Fixture 3: g_A_m3 (Player2 vs Player3): Player2 wins 2-1 (legsP1: 2, legsP2: 1)
-    tTie.recordMatchResult('g_A_m3', {
+    // Fixture 3: Player2 vs Player3: Player2 wins 2-1 (legsP1: 2, legsP2: 1)
+    tTie.recordMatchResult(findFix('Player2', 'Player3'), {
       winner: 'Player2',
       legsP1: 2,
       legsP2: 1,
@@ -1631,6 +1641,410 @@ def test_multiplayer_match_engine():
     res = subprocess.run(["node", "-e", node_test_script], capture_output=True, text=True)
     assert res.returncode == 0, f"Multiplayer match engine test failed: {res.stderr}"
 
+def test_parallel_multiboard_server_and_orchestration():
+    import json
+    import queue
+    import subprocess
+    import threading
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    import server
+
+    # 1. Server EventHub multi-board isolation & preview separation
+    test_hub = server.EventHub()
+    q_b1 = queue.Queue(maxsize=50)
+    q_b2 = queue.Queue(maxsize=50)
+    q_ov = queue.Queue(maxsize=50)
+    q_host = queue.Queue(maxsize=50)
+    test_hub.add_listener(q_b1, board_id="1", role="board")
+    test_hub.add_listener(q_b2, board_id="2", role="board")
+    test_hub.add_listener(q_ov, role="overview")
+    test_hub.add_listener(q_host, role="host")
+
+    # Drain initial messages
+    for q in (q_b1, q_b2, q_ov, q_host):
+        while not q.empty():
+            q.get_nowait()
+
+    test_hub.broadcast({"type": "GAME_STATE", "boardId": "1", "payload": {"id": "m1", "scores": [441, 501]}})
+    test_hub.broadcast({"type": "GAME_STATE", "boardId": "2", "payload": {"id": "m2", "scores": [501, 321]}})
+    test_hub.broadcast({"type": "REMOTE_ACTION", "boardId": "2", "payload": {"type": "VISIT", "score": 100}})
+    test_hub.broadcast({"type": "TOURNAMENT_STATE", "payload": {"id": "t1", "status": "groups"}})
+
+    def drain(q):
+        items = []
+        while not q.empty():
+            items.append(q.get_nowait())
+        return items
+
+    b1_msgs = drain(q_b1)
+    b2_msgs = drain(q_b2)
+    ov_msgs = drain(q_ov)
+    host_msgs = drain(q_host)
+
+    assert len(b1_msgs) == 1 and b1_msgs[0]["payload"]["id"] == "m1", f"Board 1 leaked: {b1_msgs}"
+    assert len(b2_msgs) == 1 and b2_msgs[0]["payload"]["id"] == "m2", f"Board 2 leaked: {b2_msgs}"
+    assert len(ov_msgs) == 3 and any(m["type"] == "TOURNAMENT_STATE" for m in ov_msgs), f"Overview missing msgs: {ov_msgs}"
+    assert len(host_msgs) == 1 and host_msgs[0]["type"] == "REMOTE_ACTION" and host_msgs[0]["boardId"] == "2", f"Host routing wrong: {host_msgs}"
+
+    # Preview isolation per board
+    assert test_hub.set_preview(b"FRAME_B1", board_id="1") is True
+    assert test_hub.set_preview(b"FRAME_B2", board_id="2") is True
+    f1, _, _ = test_hub.wait_preview(-1, timeout=0.05, board_id="1")
+    f2, _, _ = test_hub.wait_preview(-1, timeout=0.05, board_id="2")
+    assert f1 == b"FRAME_B1" and f2 == b"FRAME_B2"
+
+    # 2. HTTP /api/state?board=N and /api/camera/reset empty visitKey safety
+    test_port = 18768
+    httpd = ThreadingHTTPServer(("127.0.0.1", test_port), server.DartsHTTPRequestHandler)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        server.hub.broadcast({"type": "GAME_STATE", "boardId": "1", "payload": {"id": "http_m1", "active": True}})
+        server.hub.broadcast({"type": "GAME_STATE", "boardId": "2", "payload": {"id": "http_m2", "active": True}})
+        st1 = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{test_port}/api/state?board=1").read().decode())
+        st2 = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{test_port}/api/state?board=2").read().decode())
+        assert st1["gameState"]["id"] == "http_m1"
+        assert st2["gameState"]["id"] == "http_m2"
+
+        # Stage a dart on board 2, then call /api/camera/reset with empty visitKey on board 1 -> board 2 staged must survive
+        server.dataset_mgr.stage_capture("b2_L1_V1", "b2", 1, 1, 1, b"\xff\xd8\xff\xd9")
+        req_reset = urllib.request.Request(
+            f"http://127.0.0.1:{test_port}/api/camera/reset",
+            data=json.dumps({"boardId": "1", "visitKey": ""}).encode(),
+            headers={"Content-Type": "application/json"}
+        )
+        urllib.request.urlopen(req_reset)
+        assert server.dataset_mgr.get_staged_count("b2_L1_V1") == 1, "Empty visitKey reset wiped another board's staged dart!"
+        server.dataset_mgr.reset_visit("b2_L1_V1")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+    # 3. Node VM: DartsMatch serialization + parallel tournament orchestration & persistence
+    js_script = """
+    const fs = require('fs');
+    const vm = require('vm');
+    const store = {};
+    const ctx = {
+      window: {},
+      console,
+      Math, Object, Array, Set, Map, JSON, Date, Number, String, Boolean,
+      localStorage: {
+        getItem: (k) => (k in store ? store[k] : null),
+        setItem: (k, v) => { store[k] = String(v); },
+        removeItem: (k) => { delete store[k]; }
+      }
+    };
+    ctx.window = ctx;
+    vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync('js/engine/checkouts.js', 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync('js/engine/match.js', 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync('js/engine/tournament.js', 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync('js/app.js', 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync('js/ui/modals.js', 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync('js/ui/scorer.js', 'utf8'), ctx);
+
+    const { DartsMatch, Tournament, App } = ctx.window;
+
+    // 3a. DartsMatch toJSON / fromJSON round-trip with undo
+    const mOrig = new DartsMatch({ players: ['Alice', 'Bob'], startingScore: 100, legsToWin: 2 });
+    mOrig.recordVisit({ score: 60, dartsCount: 3 });
+    const mHydrated = DartsMatch.fromJSON(JSON.parse(JSON.stringify(mOrig.toJSON())));
+    if (!mHydrated || mHydrated.currentLeg.scores[0] !== 40 || mHydrated.currentTurn !== 1) {
+      throw new Error('DartsMatch.fromJSON did not preserve scores/turn');
+    }
+    if (!mHydrated.undo() || mHydrated.currentLeg.scores[0] !== 100 || mHydrated.currentTurn !== 0) {
+      throw new Error('DartsMatch.fromJSON broke undo');
+    }
+
+    // 3b. Parallel tournament matches on Board 1 & Board 2
+    const t = new Tournament({
+      name: 'Parallel Cup',
+      format: 'groups',
+      players: ['Alice', 'Bob', 'Charlie', 'Dana'],
+      groupCount: 2,
+      advancePerGroup: 2,
+      startingScore: 100,
+      legsToWin: 1,
+      doubleOut: false,
+      boardCount: 2
+    });
+    t.start();
+    App.activeTournament = t;
+    App.ensureBoards(2, { silent: true });
+
+    const mA = t.groups[0].matches[0];
+    const mB = t.groups[1].matches[0];
+    App.startMatchOnBoard('1', { player1: mA.player1, player2: mA.player2, startingScore: 100, legsToWin: 1, doubleOut: false }, mA, { stayOnDashboard: true });
+    App.startMatchOnBoard('2', { player1: mB.player1, player2: mB.player2, startingScore: 100, legsToWin: 1, doubleOut: false }, mB, { stayOnDashboard: true });
+
+    if (App.findBoardByTournamentMatch(mA.id) !== '1' || App.findBoardByTournamentMatch(mB.id) !== '2') {
+      throw new Error('findBoardByTournamentMatch mismatch');
+    }
+    if (App.findBusyPlayers([mA.player1]).length !== 1) {
+      throw new Error('findBusyPlayers failed to detect active player');
+    }
+
+    // Interleaved scoring
+    App.getBoard('1').match.recordVisit({ score: 60, dartsCount: 3 });
+    App.getBoard('2').match.recordVisit({ score: 40, dartsCount: 3 });
+    App.saveActiveBoardsToStorage();
+
+    if (App.getBoard('1').match.currentLeg.scores[0] !== 40 || App.getBoard('2').match.currentLeg.scores[0] !== 60) {
+      throw new Error('Cross-board score interference');
+    }
+
+    // Simulate PC refresh recovery
+    App.boards = {};
+    App.loadActiveBoardsFromStorage();
+    if (!App.getBoard('1').match || !App.getBoard('2').match) {
+      throw new Error('loadActiveBoardsFromStorage failed to restore parallel matches');
+    }
+    if (App.getBoard('1').match.currentLeg.scores[0] !== 40 || App.getBoard('2').match.currentLeg.scores[0] !== 60) {
+      throw new Error('Restored board scores mismatch');
+    }
+
+    // Finish Board 1 & confirm, while Board 2 remains untouched
+    App.getBoard('1').match.recordVisit({ score: 20, dartsCount: 3 }); // P2
+    App.getBoard('1').match.recordVisit({ score: 40, dartsCount: 2 }); // P1 wins
+    if (!App.confirmFinishBoard('1')) throw new Error('confirmFinishBoard(1) failed');
+    if (App.getBoard('1').match !== null) throw new Error('Board 1 not cleared after confirm');
+    if (!mA.isFinished || mA.winner !== mA.player1) throw new Error('Tournament fixture mA not recorded');
+    if (!App.getBoard('2').match || App.getBoard('2').match.isFinished) throw new Error('Board 2 was disturbed by Board 1 finish');
+
+    // Regression: ensureBoards shrinking while Board 2 is active and focusedBoardId was '4'
+    App.ensureBoards(4);
+    App.focusedBoardId = '4';
+    const shrunk = App.ensureBoards(1);
+    if (shrunk !== 2 || App.boardCount !== 2) throw new Error('ensureBoards did not stop at active Board 2');
+    if (App.focusedBoardId !== '1' && App.focusedBoardId !== '2') throw new Error('focusedBoardId was not clamped after ensureBoards');
+
+    // Regression: handleBoardAction with SET_STARTER, BULL_OFF_THROW, BULL_OFF_RESOLVE without document
+    App.startMatchOnBoard('1', { player1: 'P1', player2: 'P2', startingScore: 501, legsToWin: 1, doubleOut: false, bullOffAfterRounds: 1 }, null, { stayOnDashboard: true });
+    App.focusedBoardId = '1';
+    const m1 = App.getBoard('1').match;
+    if (!App.handleBoardAction('1', { type: 'SET_STARTER', matchId: m1.id, playerIndex: 1 })) {
+      throw new Error('SET_STARTER failed without document');
+    }
+    App.handleBoardAction('1', { type: 'VISIT', matchId: m1.id, score: 20, dartsCount: 3 });
+    App.handleBoardAction('1', { type: 'VISIT', matchId: m1.id, score: 20, dartsCount: 3 });
+    if (!App.handleBoardAction('1', { type: 'BULL_OFF_THROW', matchId: m1.id, playerIndex: 0, val: 50 })) {
+      throw new Error('BULL_OFF_THROW failed without document');
+    }
+    if (!App.handleBoardAction('1', { type: 'BULL_OFF_RESOLVE', matchId: m1.id, winnerIndex: 0, decideEntireMatch: false })) {
+      throw new Error('BULL_OFF_RESOLVE failed without document');
+    }
+    if (m1.getPlayerStats(0).bestLegDarts !== 0) {
+      throw new Error('Bull-off decided leg falsely counted toward bestLegDarts');
+    }
+
+    // Regression: generateKnockoutFromGroups with 1 group / 1 qualifier preserves finished status
+    const t1 = new Tournament({
+      name: 'Solo Qualifier',
+      format: 'groups',
+      players: ['Alice', 'Bob'],
+      groupCount: 1,
+      advancePerGroup: 1,
+      startingScore: 100,
+      legsToWin: 1,
+      doubleOut: false
+    });
+    t1.start();
+    const gm1 = t1.groups[0].matches[0];
+    t1.recordMatchResult(gm1.id, { winner: gm1.player1, legsP1: 1, legsP2: 0 });
+    t1.generateKnockoutFromGroups();
+    if (t1.status !== 'finished') {
+      throw new Error('generateKnockoutFromGroups overwrote finished status for 1-qualifier bracket');
+    }
+
+    // Regression: loadActiveBoardsFromStorage preserves in-progress replay of finished tournament fixture
+    App.activeTournament = t;
+    App.startMatchOnBoard('1', { player1: mA.player1, player2: mA.player2, startingScore: 100, legsToWin: 1, doubleOut: false }, mA, { stayOnDashboard: true });
+    App.saveActiveBoardsToStorage();
+    App.boards = {};
+    App.loadActiveBoardsFromStorage();
+    if (!App.getBoard('1').match) {
+      throw new Error('loadActiveBoardsFromStorage dropped in-progress replay of finished fixture');
+    }
+    """
+    res = subprocess.run(["node", "-e", js_script], capture_output=True, text=True)
+    assert res.returncode == 0, f"Parallel multi-board JS test failed: {res.stderr}\n{res.stdout}"
+
+def test_tournament_pool_and_draw_fixes():
+    import subprocess
+    with open("index.html", "r", encoding="utf-8") as f:
+        html = f.read()
+    assert 'id="tourney-board-count" class="form-control" value="1"' in html, "Default board count in index.html must be 1"
+
+    js_script = """
+    const fs = require('fs');
+    const window = {};
+    eval(fs.readFileSync('js/engine/tournament.js', 'utf8'));
+    const Tournament = window.Tournament;
+
+    // 1. Default boardCount === 1
+    const tDef = new Tournament({ players: ['P1', 'P2', 'P3', 'P4'] });
+    if (tDef.boardCount !== 1) throw new Error(`Expected default boardCount 1, got ${tDef.boardCount}`);
+    const tHyd = Tournament.fromJSON({ players: ['P1', 'P2'], status: 'groups' });
+    if (!tHyd || tHyd.boardCount !== 1) throw new Error(`Expected fromJSON default boardCount 1, got ${tHyd && tHyd.boardCount}`);
+
+    // 2. Serpentine draft + Berger round-robin
+    const tSerp = new Tournament({
+      format: 'groups',
+      players: ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8'],
+      groupCount: 2
+    });
+    tSerp.start();
+    const gA = tSerp.groups[0].players;
+    const gB = tSerp.groups[1].players;
+    if (JSON.stringify(gA) !== JSON.stringify(['P1', 'P4', 'P5', 'P8']) ||
+        JSON.stringify(gB) !== JSON.stringify(['P2', 'P3', 'P6', 'P7'])) {
+      throw new Error(`Serpentine draft mismatch: A=${gA}, B=${gB}`);
+    }
+    const mA0 = tSerp.groups[0].matches[0];
+    const mA1 = tSerp.groups[0].matches[1];
+    const firstRoundPlayers = new Set([mA0.player1, mA0.player2, mA1.player1, mA1.player2]);
+    if (firstRoundPlayers.size !== 4) {
+      throw new Error(`Berger schedule first 2 matches overlap: ${mA0.player1}-${mA0.player2}, ${mA1.player1}-${mA1.player2}`);
+    }
+    if (tSerp.groups[0].matches.length !== 6) {
+      throw new Error(`Expected 6 matches in 4-player group, got ${tSerp.groups[0].matches.length}`);
+    }
+
+    // 3. 3-way tie H2H mini-table
+    const tTie = new Tournament({
+      format: 'groups',
+      players: ['A', 'B', 'C', 'D', 'E'],
+      groupCount: 1
+    });
+    tTie.start();
+    const setRes = (p1, p2, winner, l1, l2) => {
+      const m = tTie.groups[0].matches.find(x => (x.player1 === p1 && x.player2 === p2) || (x.player1 === p2 && x.player2 === p1));
+      const p1IsFirst = m.player1 === p1;
+      tTie.recordMatchResult(m.id, {
+        winner,
+        legsP1: p1IsFirst ? l1 : l2,
+        legsP2: p1IsFirst ? l2 : l1,
+        p1Stats: { name: m.player1, totalScore: 300, totalDarts: m.player1 === 'C' ? 12 : 18 },
+        p2Stats: { name: m.player2, totalScore: 300, totalDarts: m.player2 === 'C' ? 12 : 18 }
+      });
+    };
+    // A beats B and C, B beats C (all 3 finish 2-2 with identical legsFor=4, legsAgainst=4)
+    setRes('A', 'B', 'A', 2, 0);
+    setRes('A', 'C', 'A', 2, 0);
+    setRes('B', 'C', 'B', 2, 0);
+    // D & E beat A & B & C appropriately so A, B, C all end 2W-2L, 4-4 legs:
+    // Actually give D wins over A (2-0) and C? Let's balance:
+    // A: beats B(2-0), C(2-0); loses to D(0-2), E(0-2) -> 2W, 4-4
+    // B: beats C(2-0), E(2-0); loses to A(0-2), D(0-2) -> 2W, 4-4
+    // C: beats D(2-0), E(2-0); loses to A(0-2), B(0-2) -> 2W, 4-4
+    // D: beats A, B, E; loses to C -> 3W (#1); E: beats A; loses to B, C, D -> 1W (#5)
+    setRes('D', 'A', 'D', 2, 0);
+    setRes('E', 'A', 'E', 2, 0);
+    setRes('D', 'B', 'D', 2, 0);
+    setRes('B', 'E', 'B', 2, 0);
+    setRes('C', 'D', 'C', 2, 0);
+    setRes('C', 'E', 'C', 2, 0);
+    setRes('D', 'E', 'D', 2, 0);
+    const st = tTie.groups[0].standings.map(r => r.player);
+    if (st.indexOf('A') > st.indexOf('B') || st.indexOf('B') > st.indexOf('C')) {
+      throw new Error(`3-way H2H mini-table failed: standings=${st.join(',')}`);
+    }
+
+    // 4. Crossover G=2, advance=4 (no rank inversion)
+    const t2x4 = new Tournament({
+      format: 'groups',
+      players: ['A1','B1','A2','B2','A3','B3','A4','B4'],
+      groupCount: 2,
+      advancePerGroup: 4
+    });
+    t2x4.start();
+    t2x4.groups[0].standings = [{ player: 'A1', points: 6 }, { player: 'A2', points: 4 }, { player: 'A3', points: 2 }, { player: 'A4', points: 0 }];
+    t2x4.groups[1].standings = [{ player: 'B1', points: 6 }, { player: 'B2', points: 4 }, { player: 'B3', points: 2 }, { player: 'B4', points: 0 }];
+    t2x4.generateKnockoutFromGroups('crossover');
+    const r1_2x4 = t2x4.knockoutRounds[0];
+    const pairs2x4 = r1_2x4.map(m => `${m.player1}v${m.player2}`);
+    if (pairs2x4[0] !== 'A1vB4' || pairs2x4[1] !== 'B2vA3' || pairs2x4[2] !== 'B1vA4' || pairs2x4[3] !== 'A2vB3') {
+      throw new Error(`Crossover 2x4 rank inversion: ${pairs2x4.join(', ')}`);
+    }
+
+    // 5. Crossover G=3, advance=2 with C1 strongest -> C1 gets BYE, all groups split halves, no same-group R1
+    const t3x2 = new Tournament({
+      format: 'groups',
+      players: ['P1','P2','P3','P4','P5','P6'],
+      groupCount: 3,
+      advancePerGroup: 2
+    });
+    t3x2.start();
+    t3x2.groups[0].standings = [{ player: 'A1', points: 4, legDiff: 1 }, { player: 'A2', points: 2, legDiff: 0 }];
+    t3x2.groups[1].standings = [{ player: 'B1', points: 4, legDiff: 1 }, { player: 'B2', points: 2, legDiff: 0 }];
+    t3x2.groups[2].standings = [{ player: 'C1', points: 6, legDiff: 6 }, { player: 'C2', points: 2, legDiff: -1 }];
+    t3x2.generateKnockoutFromGroups('crossover');
+    const r1_3x2 = t3x2.knockoutRounds[0];
+    const c1Match = r1_3x2.find(m => m.player1 === 'C1' || m.player2 === 'C1');
+    if (!c1Match || (c1Match.player1 !== 'BYE' && c1Match.player2 !== 'BYE')) {
+      throw new Error(`Strongest group winner C1 did not get BYE: ${JSON.stringify(c1Match)}`);
+    }
+    ['A', 'B', 'C'].forEach(g => {
+      const m1 = r1_3x2.findIndex(m => m.player1 === `${g}1` || m.player2 === `${g}1`);
+      const m2 = r1_3x2.findIndex(m => m.player1 === `${g}2` || m.player2 === `${g}2`);
+      if (m1 === m2) throw new Error(`Same-group R1 in 3x2 crossover for ${g}`);
+      if ((m1 < 2) === (m2 < 2)) throw new Error(`Same-half placement in 3x2 crossover for ${g}: M${m1} and M${m2}`);
+    });
+
+    // 6. Seeded G=2, advance=2 avoids same-group R1
+    const tSeed = new Tournament({ format: 'groups', players: ['P1','P2','P3','P4'], groupCount: 2, advancePerGroup: 2 });
+    tSeed.start();
+    tSeed.groups[0].standings = [{ player: 'A1', points: 6, legDiff: 4 }, { player: 'A2', points: 2, legDiff: -3 }];
+    tSeed.groups[1].standings = [{ player: 'B1', points: 4, legDiff: 2 }, { player: 'B2', points: 4, legDiff: 1 }];
+    tSeed.generateKnockoutFromGroups('seeded');
+    tSeed.knockoutRounds[0].forEach(m => {
+      if (m.player1[0] === m.player2[0]) throw new Error(`Seeded paired same-group R1: ${m.player1} vs ${m.player2}`);
+    });
+
+    // 7. Random G=2 and G=4 avoid same-group R1 across 30 runs
+    for (let iter = 0; iter < 30; iter++) {
+      const tRand2 = new Tournament({ format: 'groups', players: ['P1','P2','P3','P4'], groupCount: 2, advancePerGroup: 2 });
+      tRand2.start();
+      tRand2.groups[0].standings = [{ player: 'A1', points: 4 }, { player: 'A2', points: 2 }];
+      tRand2.groups[1].standings = [{ player: 'B1', points: 4 }, { player: 'B2', points: 2 }];
+      tRand2.generateKnockoutFromGroups('random');
+      tRand2.knockoutRounds[0].forEach(m => {
+        if (m.player1[0] === m.player2[0]) throw new Error(`Random 2x2 paired same-group: ${m.player1} vs ${m.player2}`);
+      });
+
+      const tRand4 = new Tournament({ format: 'groups', players: ['1','2','3','4','5','6','7','8'], groupCount: 4, advancePerGroup: 2 });
+      tRand4.start();
+      tRand4.groups[0].standings = [{ player: 'A1', points: 4 }, { player: 'A2', points: 2 }];
+      tRand4.groups[1].standings = [{ player: 'B1', points: 4 }, { player: 'B2', points: 2 }];
+      tRand4.groups[2].standings = [{ player: 'C1', points: 4 }, { player: 'C2', points: 2 }];
+      tRand4.groups[3].standings = [{ player: 'D1', points: 4 }, { player: 'D2', points: 2 }];
+      tRand4.generateKnockoutFromGroups('random');
+      tRand4.knockoutRounds[0].forEach(m => {
+        if (m.player1[0] === m.player2[0]) throw new Error(`Random 4x2 paired same-group: ${m.player1} vs ${m.player2}`);
+      });
+    }
+
+    // 8. Unseeded direct knockout with 5 players has no BYE vs BYE and no double BYE to Final
+    const t5 = new Tournament({
+      format: 'direct_knockout',
+      players: ['P1','P2','P3','P4','P5'],
+      seedBracket: false
+    });
+    t5.start();
+    const r1_5 = t5.knockoutRounds[0];
+    r1_5.forEach(m => {
+      if (m.player1 === 'BYE' && m.player2 === 'BYE') throw new Error('Unseeded 5-player bracket produced BYE vs BYE');
+    });
+    const final5 = t5.knockoutRounds[t5.knockoutRounds.length - 1][0];
+    if (final5.player1 || final5.player2) {
+      throw new Error(`Unseeded 5-player bracket auto-advanced player to Final with 0 matches: ${final5.player1} / ${final5.player2}`);
+    }
+    """
+    res = subprocess.run(["node", "-e", js_script], capture_output=True, text=True)
+    assert res.returncode == 0, f"Tournament pool & draw regression test failed: {res.stderr}\n{res.stdout}"
+
 if __name__ == "__main__":
     test_x01_bust_and_checkout()
     test_impossible_checkout_validation()
@@ -1653,7 +2067,9 @@ if __name__ == "__main__":
     test_camera_and_dataset_pairing()
     test_wave2_bug_regressions()
     test_multiplayer_match_engine()
-    print("ALL TESTS PASSED: 21/21 checks verified successfully.")
+    test_parallel_multiboard_server_and_orchestration()
+    test_tournament_pool_and_draw_fixes()
+    print("ALL TESTS PASSED: 23/23 checks verified successfully.")
 
 
 

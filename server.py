@@ -637,72 +637,206 @@ def ensure_tls_cert(tls_dir, ips):
         print(f"Notice: TLS certificate creation skipped ({e}). HTTPS camera server will be disabled.")
         return None, None
 
-# Thread-safe event hub for SSE clients
+# Thread-safe event hub for SSE clients (multi-board scoped)
+def normalize_board_id(val):
+    if val is None:
+        return "1"
+    s = re.sub(r"[^a-zA-Z0-9_-]", "", str(val).strip())[:16]
+    return s or "1"
+
+
 class EventHub:
     MAX_PREVIEW_BYTES = 512 * 1024
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.listeners = set()
-        self.latest_state = None
-        self.latest_camera_state = None
-        self.preview_cond = threading.Condition()
-        self.preview_bytes = None
-        self.preview_seq = 0
-        self.preview_ts = 0.0
+        # queue -> {"role": "host"|"overview"|"board"|"all", "board_id": str|None}
+        self.listeners = {}
+        self.board_states = {}
+        self.board_camera_states = {}
+        self.tournament_state = None
+        self.board_config = {
+            "boardCount": 1,
+            "boards": [{"id": "1", "label": "Board 1"}]
+        }
+        # board_id -> {"cond": Condition, "bytes": bytes|None, "seq": int, "ts": float}
+        self.previews = {}
 
-    def set_preview(self, frame_bytes):
+    @property
+    def latest_state(self):
+        with self.lock:
+            if "1" in self.board_states and self.board_states["1"] is not None:
+                return self.board_states["1"]
+            for st in self.board_states.values():
+                if st is not None:
+                    return st
+            return None
+
+    @latest_state.setter
+    def latest_state(self, val):
+        with self.lock:
+            bid = normalize_board_id(val.get("boardId")) if isinstance(val, dict) else "1"
+            self.board_states[bid] = val
+
+    @property
+    def latest_camera_state(self):
+        with self.lock:
+            return self.board_camera_states.get("1")
+
+    @latest_camera_state.setter
+    def latest_camera_state(self, val):
+        with self.lock:
+            bid = normalize_board_id(val.get("boardId")) if isinstance(val, dict) else "1"
+            self.board_camera_states[bid] = val
+
+    def _get_preview_slot(self, board_id="1"):
+        bid = normalize_board_id(board_id)
+        with self.lock:
+            slot = self.previews.get(bid)
+            if slot is None:
+                slot = {
+                    "cond": threading.Condition(),
+                    "bytes": None,
+                    "seq": 0,
+                    "ts": 0.0
+                }
+                self.previews[bid] = slot
+            return slot
+
+    def set_preview(self, frame_bytes, board_id="1"):
         if not frame_bytes or len(frame_bytes) > self.MAX_PREVIEW_BYTES:
             return False
-        with self.preview_cond:
-            self.preview_bytes = frame_bytes
-            self.preview_seq += 1
-            self.preview_ts = time.time()
-            self.preview_cond.notify_all()
+        slot = self._get_preview_slot(board_id)
+        with slot["cond"]:
+            slot["bytes"] = frame_bytes
+            slot["seq"] += 1
+            slot["ts"] = time.time()
+            slot["cond"].notify_all()
         return True
 
-    def wait_preview(self, last_seq, timeout=2.0):
-        with self.preview_cond:
-            if self.preview_seq == last_seq:
-                self.preview_cond.wait(timeout=timeout)
-            return self.preview_bytes, self.preview_seq, self.preview_ts
+    def wait_preview(self, last_seq, timeout=2.0, board_id="1"):
+        slot = self._get_preview_slot(board_id)
+        with slot["cond"]:
+            if slot["seq"] == last_seq:
+                slot["cond"].wait(timeout=timeout)
+            return slot["bytes"], slot["seq"], slot["ts"]
 
-    def add_listener(self, q):
+    @staticmethod
+    def _safe_put(q, msg):
+        try:
+            if q.full():
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    pass
+            q.put_nowait(msg)
+            return True
+        except Exception:
+            return False
+
+    def add_listener(self, q, board_id=None, role=None):
+        eff_role = role if role in ("host", "overview", "board", "all") else ("board" if board_id else "all")
+        eff_bid = normalize_board_id(board_id) if (eff_role == "board" or board_id) else None
+        if eff_role != "board" and role in ("host", "overview"):
+            eff_bid = None
         with self.lock:
-            self.listeners.add(q)
-            # Push latest state immediately on connect
-            if self.latest_state:
-                q.put({"type": "GAME_STATE", "payload": self.latest_state})
-            if self.latest_camera_state:
-                q.put({"type": "CAMERA_STATE", "payload": self.latest_camera_state})
+            self.listeners[q] = {"role": eff_role, "board_id": eff_bid}
+            if eff_role == "host":
+                for bid, cam in list(self.board_camera_states.items()):
+                    if cam is not None:
+                        self._safe_put(q, {"type": "CAMERA_STATE", "boardId": bid, "payload": cam})
+                return
+            if self.board_config:
+                self._safe_put(q, {"type": "BOARD_CONFIG", "payload": self.board_config})
+            if eff_role == "board":
+                st = self.board_states.get(eff_bid)
+                if st:
+                    self._safe_put(q, {"type": "GAME_STATE", "boardId": eff_bid, "payload": st})
+                else:
+                    self._safe_put(q, {"type": "GAME_STATE", "boardId": eff_bid, "payload": {"active": False, "boardId": eff_bid}})
+                cam = self.board_camera_states.get(eff_bid)
+                if cam:
+                    self._safe_put(q, {"type": "CAMERA_STATE", "boardId": eff_bid, "payload": cam})
+            else:
+                if self.tournament_state is not None:
+                    self._safe_put(q, {"type": "TOURNAMENT_STATE", "payload": self.tournament_state})
+                for bid, st in list(self.board_states.items()):
+                    if st is not None:
+                        self._safe_put(q, {"type": "GAME_STATE", "boardId": bid, "payload": st})
+                if eff_role == "all":
+                    for bid, cam in list(self.board_camera_states.items()):
+                        if cam is not None:
+                            self._safe_put(q, {"type": "CAMERA_STATE", "boardId": bid, "payload": cam})
 
     def remove_listener(self, q):
         with self.lock:
-            self.listeners.discard(q)
+            self.listeners.pop(q, None)
 
     def broadcast(self, message):
+        if not isinstance(message, dict):
+            return
+        msg_type = message.get("type")
+        payload = message.get("payload")
+        raw_bid = message.get("boardId") or (payload.get("boardId") if isinstance(payload, dict) else None)
+        bid = normalize_board_id(raw_bid) if raw_bid is not None else "1"
+
         with self.lock:
-            if message.get("type") == "GAME_STATE":
-                self.latest_state = message.get("payload")
-            elif message.get("type") == "CAMERA_STATE":
-                p = message.get("payload") or {}
+            if msg_type == "GAME_STATE":
+                message["boardId"] = bid
+                if isinstance(payload, dict):
+                    payload["boardId"] = bid
+                self.board_states[bid] = payload
+            elif msg_type == "CAMERA_STATE":
+                message["boardId"] = bid
+                p = payload if isinstance(payload, dict) else {}
+                p["boardId"] = bid
                 if p.get("committed") or p.get("reset"):
-                    self.latest_camera_state = None
+                    self.board_camera_states[bid] = None
                 elif not p.get("visitEndedEarly"):
-                    self.latest_camera_state = p
+                    self.board_camera_states[bid] = p
+            elif msg_type == "REMOTE_ACTION":
+                message["boardId"] = bid
+                if isinstance(payload, dict):
+                    payload["boardId"] = bid
+            elif msg_type == "BOARD_CONFIG":
+                if isinstance(payload, dict):
+                    self.board_config = payload
+                    valid_ids = {normalize_board_id(b.get("id")) for b in (payload.get("boards") or []) if isinstance(b, dict)}
+                    if valid_ids:
+                        for k in list(self.board_states.keys()):
+                            if k not in valid_ids:
+                                self.board_states.pop(k, None)
+                        for k in list(self.board_camera_states.keys()):
+                            if k not in valid_ids:
+                                self.board_camera_states.pop(k, None)
+            elif msg_type == "TOURNAMENT_STATE":
+                self.tournament_state = payload
+
             dead = []
-            for q in list(self.listeners):
-                try:
-                    if q.full():
-                        try:
-                            q.get_nowait()
-                        except queue.Empty:
-                            pass
-                    q.put_nowait(message)
-                except Exception:
-                    dead.append(q)
+            for q, meta in list(self.listeners.items()):
+                role = meta.get("role", "all")
+                l_bid = meta.get("board_id")
+                deliver = False
+                if msg_type == "GAME_STATE":
+                    deliver = (role in ("overview", "all")) or (role == "board" and l_bid == bid)
+                elif msg_type == "CAMERA_STATE":
+                    deliver = (role in ("host", "all")) or (role == "board" and l_bid == bid)
+                elif msg_type == "REMOTE_ACTION":
+                    deliver = (role in ("host", "all"))
+                elif msg_type == "REQUEST_STATE":
+                    deliver = (role in ("host", "all"))
+                elif msg_type == "BOARD_CONFIG":
+                    deliver = (role != "host")
+                elif msg_type == "TOURNAMENT_STATE":
+                    deliver = (role in ("overview", "all"))
+                else:
+                    deliver = True
+
+                if deliver:
+                    if not self._safe_put(q, message):
+                        dead.append(q)
             for q in dead:
-                self.listeners.discard(q)
+                self.listeners.pop(q, None)
 
 hub = EventHub()
 
@@ -1082,7 +1216,7 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Private-Network", "true")
 
     def end_headers(self):
-        if self.path.split("?")[0].endswith((".js", ".css", ".html", "/")):
+        if getattr(self, "path", "").split("?")[0].endswith((".js", ".css", ".html", "/")):
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
@@ -1140,27 +1274,54 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
 
         if parsed.path == "/api/info":
             ips = get_local_ip_addresses()
+            with hub.lock:
+                bc = dict(hub.board_config or {"boardCount": 1, "boards": [{"id": "1", "label": "Board 1"}]})
             info = {
                 "port": PORT,
                 "httpsPort": HTTPS_PORT if https_running else None,
                 "ips": ips,
                 "urls": [f"http://{ip}:{PORT}/?screen=remote" for ip in ips],
+                "displayUrls": [f"http://{ip}:{PORT}/?screen=display" for ip in ips],
+                "overviewUrls": [f"http://{ip}:{PORT}/?screen=overview" for ip in ips],
                 "cameraUrls": [f"https://{ip}:{HTTPS_PORT}/?screen=camera" for ip in ips] if https_running else [f"http://{ip}:{PORT}/?screen=camera" for ip in ips],
-                "cameraHttpUrls": [f"http://{ip}:{PORT}/?screen=camera" for ip in ips]
+                "cameraHttpUrls": [f"http://{ip}:{PORT}/?screen=camera" for ip in ips],
+                "boardCount": bc.get("boardCount", 1),
+                "boards": bc.get("boards", [{"id": "1", "label": "Board 1"}])
             }
             self._send_json(info)
             return
 
         if parsed.path == "/api/state":
+            query = parse_qs(parsed.query)
+            raw_board = query.get("board", [None])[0]
             with hub.lock:
-                payload = {
-                    "gameState": hub.latest_state,
-                    "cameraState": hub.latest_camera_state
-                }
+                if raw_board is not None and str(raw_board).strip() != "":
+                    bid = normalize_board_id(raw_board)
+                    payload = {
+                        "boardId": bid,
+                        "gameState": hub.board_states.get(bid),
+                        "cameraState": hub.board_camera_states.get(bid),
+                        "boards": dict(hub.board_states),
+                        "boardConfig": hub.board_config
+                    }
+                else:
+                    default_st = hub.board_states.get("1")
+                    if default_st is None:
+                        default_st = next((st for st in hub.board_states.values() if st is not None), None)
+                    payload = {
+                        "gameState": default_st,
+                        "cameraState": hub.board_camera_states.get("1"),
+                        "boards": dict(hub.board_states),
+                        "cameraStates": dict(hub.board_camera_states),
+                        "tournamentState": hub.tournament_state,
+                        "boardConfig": hub.board_config
+                    }
             self._send_json(payload, cache="no-store")
             return
 
         if parsed.path == "/api/camera/stream":
+            query = parse_qs(parsed.query)
+            bid = normalize_board_id(query.get("board", ["1"])[0])
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-store")
@@ -1171,9 +1332,10 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
             last_frame_at = time.time()
             try:
                 while True:
-                    frame, seq, ts = hub.wait_preview(last_seq, timeout=2.0)
+                    frame, seq, ts = hub.wait_preview(last_seq, timeout=2.0, board_id=bid)
                     now = time.time()
                     if not frame or seq == last_seq or (now - ts) > 10.0:
+                        last_seq = seq
                         if (now - last_frame_at) > 10.0:
                             break
                         continue
@@ -1220,9 +1382,10 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/camera/state":
             query = parse_qs(parsed.query)
             vk = query.get("visitKey", [""])[0]
+            bid = normalize_board_id(query.get("board", ["1"])[0])
             count = dataset_mgr.get_staged_count(vk)
             thumbs = dataset_mgr.get_staged_thumbs(vk)
-            self._send_json({"status": "ok", "visitKey": vk, "capturedDarts": count, "thumbs": thumbs})
+            self._send_json({"status": "ok", "boardId": bid, "visitKey": vk, "capturedDarts": count, "thumbs": thumbs})
             return
 
         if parsed.path == "/api/qr":
@@ -1235,7 +1398,10 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/events":
-            # Server-Sent Events stream
+            # Server-Sent Events stream (scoped by ?board=N or ?role=host|overview)
+            query = parse_qs(parsed.query)
+            raw_board = query.get("board", [None])[0]
+            raw_role = query.get("role", [None])[0]
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
@@ -1244,7 +1410,7 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
             self.end_headers()
 
             client_queue = queue.Queue(maxsize=100)
-            hub.add_listener(client_queue)
+            hub.add_listener(client_queue, board_id=raw_board, role=raw_role)
 
             # Send initial keepalive comment
             try:
@@ -1293,13 +1459,15 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if parsed.path == "/api/camera/preview":
+            query = parse_qs(parsed.query)
+            bid = normalize_board_id(query.get("board", ["1"])[0])
             body_bytes = self._read_body(EventHub.MAX_PREVIEW_BYTES)
             if body_bytes is None:
                 return
             if not body_bytes:
                 self._send_bytes(400, None, b"")
                 return
-            hub.set_preview(body_bytes)
+            hub.set_preview(body_bytes, board_id=bid)
             self.send_response(204)
             self.send_cors_headers()
             self.end_headers()
@@ -1316,7 +1484,10 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                     img_str = img_str.split(",", 1)[1]
                 img_bytes = base64.b64decode(img_str)
                 vk = data.get("visitKey", "active_visit")
+                bid = normalize_board_id(data.get("boardId"))
                 d_idx = int(data.get("dartIndex", 1))
+                with dataset_mgr.lock:
+                    is_late = vk in dataset_mgr.committed_info
                 cnt = dataset_mgr.stage_capture(
                     visit_key=vk,
                     match_id=data.get("matchId"),
@@ -1327,16 +1498,19 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                     timestamp=data.get("timestamp"),
                     captured_at_ms=data.get("capturedAtMs")
                 )
-                hub.broadcast({
-                    "type": "CAMERA_STATE",
-                    "payload": {
-                        "visitKey": vk,
-                        "dartIndex": d_idx,
-                        "capturedDarts": cnt,
-                        "thumbs": dataset_mgr.get_staged_thumbs(vk)
-                    }
-                })
-                self._send_json({"status": "ok", "dartIndex": d_idx, "capturedDarts": cnt})
+                if not is_late:
+                    hub.broadcast({
+                        "type": "CAMERA_STATE",
+                        "boardId": bid,
+                        "payload": {
+                            "boardId": bid,
+                            "visitKey": vk,
+                            "dartIndex": d_idx,
+                            "capturedDarts": cnt,
+                            "thumbs": dataset_mgr.get_staged_thumbs(vk)
+                        }
+                    })
+                self._send_json({"status": "ok", "boardId": bid, "dartIndex": d_idx, "capturedDarts": cnt, "lateCommitted": is_late})
             except Exception as e:
                 self._send_json({"status": "error", "message": str(e)}, status=400)
             return
@@ -1348,6 +1522,7 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
             try:
                 data = json.loads(body_bytes.decode("utf-8"))
                 vk = data.get("visitKey", "")
+                bid = normalize_board_id(data.get("boardId"))
                 for item in (data.get("captures") or []):
                     img_s = item.get("imageBase64", "")
                     if "," in img_s:
@@ -1381,7 +1556,9 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
                 )
                 hub.broadcast({
                     "type": "CAMERA_STATE",
+                    "boardId": bid,
                     "payload": {
+                        "boardId": bid,
                         "visitKey": vk,
                         "capturedDarts": 0,
                         "thumbs": [None, None, None],
@@ -1405,10 +1582,13 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
             try:
                 data = json.loads(body_bytes.decode("utf-8"))
                 vk = data.get("visitKey", "")
+                bid = normalize_board_id(data.get("boardId"))
                 ok = dataset_mgr.undo_visit(vk)
                 hub.broadcast({
                     "type": "CAMERA_STATE",
+                    "boardId": bid,
                     "payload": {
+                        "boardId": bid,
                         "visitKey": vk,
                         "capturedDarts": dataset_mgr.get_staged_count(vk),
                         "thumbs": dataset_mgr.get_staged_thumbs(vk),
@@ -1427,29 +1607,40 @@ class DartsHTTPRequestHandler(SimpleHTTPRequestHandler):
             try:
                 data = json.loads(body_bytes.decode("utf-8")) if body_bytes else {}
                 vk = data.get("visitKey")
+                bid = normalize_board_id(data.get("boardId"))
                 d_idx = data.get("dartIndex")
                 if d_idx is not None:
-                    cnt = dataset_mgr.unstage_dart(vk, d_idx)
+                    if vk:
+                        cnt = dataset_mgr.unstage_dart(vk, d_idx)
+                        thumbs = dataset_mgr.get_staged_thumbs(vk)
+                    else:
+                        cnt = 0
+                        thumbs = [None, None, None]
                     hub.broadcast({
                         "type": "CAMERA_STATE",
+                        "boardId": bid,
                         "payload": {
-                            "visitKey": vk,
+                            "boardId": bid,
+                            "visitKey": vk or "",
                             "capturedDarts": cnt,
-                            "thumbs": dataset_mgr.get_staged_thumbs(vk)
+                            "thumbs": thumbs
                         }
                     })
                 else:
-                    dataset_mgr.reset_visit(vk)
+                    if vk:
+                        dataset_mgr.reset_visit(vk)
                     hub.broadcast({
                         "type": "CAMERA_STATE",
+                        "boardId": bid,
                         "payload": {
-                            "visitKey": vk,
+                            "boardId": bid,
+                            "visitKey": vk or "",
                             "capturedDarts": 0,
                             "thumbs": [None, None, None],
                             "reset": True
                         }
                     })
-                self._send_json({"status": "ok"})
+                self._send_json({"status": "ok", "boardId": bid})
             except Exception as e:
                 self._send_json({"status": "error", "message": str(e)}, status=400)
             return
@@ -1511,6 +1702,7 @@ def run_server():
     print("=" * 60)
     print(f"🖥️  Main Host UI:      http://localhost:{PORT}")
     print(f"📺  TV Spectator:       http://localhost:{PORT}/?screen=display")
+    print(f"🏆  Tournament Overview: http://localhost:{PORT}/?screen=overview")
     print(f"🔍  Camera Inspector:   http://localhost:{PORT}/?screen=inspector")
     print("-" * 60)
     print(f"📱 Remote Scorer QR:  {remote_url}")

@@ -14,7 +14,49 @@ App.initInspector = function(standalone = false) {
   const btnResetTurn = document.getElementById("insp-btn-reset-turn");
   const btnRefreshHistory = document.getElementById("insp-btn-refresh-history");
   const btnFit = document.getElementById("insp-btn-fit");
+  const boardSelect = document.getElementById("insp-board-select");
   const mainContainer = document.querySelector("#main-app-container > main.container");
+
+  if (standalone) {
+    App.inspectorBoardId = (App.getUrlBoardId && App.getUrlBoardId()) || "1";
+  }
+
+  function switchStandaloneBoard(newBid) {
+    const target = String(newBid || "1");
+    App.inspectorBoardId = target;
+    App.currentVisitKey = "";
+    if (App.renderInspectorScore) App.renderInspectorScore(null);
+    if (App.renderCameraThumbStrip) App.renderCameraThumbStrip("insp", [null, null, null], true, true, target);
+    const inspCount = document.getElementById("insp-staged-count");
+    if (inspCount) inspCount.textContent = "0/3";
+    if (App.setUrlBoardParam) App.setUrlBoardParam(target);
+    if (App.sync) App.sync.setBoard(target);
+    if (isActive) {
+      stopStream();
+      startStream();
+    }
+  }
+
+  function populateBoardSelect(count = null) {
+    if (!boardSelect) return;
+    const total = count || (App.boardCount || 1);
+    const cur = String(App.inspectorBoardId || "1");
+    boardSelect.innerHTML = "";
+    for (let i = 1; i <= total; i++) {
+      const opt = document.createElement("option");
+      opt.value = String(i);
+      opt.textContent = `Board ${i}`;
+      boardSelect.appendChild(opt);
+    }
+    const nextVal = (parseInt(cur, 10) <= total) ? cur : "1";
+    boardSelect.value = nextVal;
+    boardSelect.style.display = total > 1 ? "inline-block" : "none";
+    if (standalone && cur !== nextVal) {
+      switchStandaloneBoard(nextVal);
+    } else {
+      App.inspectorBoardId = nextVal;
+    }
+  }
 
   function setStreamState(live) {
     if (liveImg) liveImg.classList.toggle("is-live", Boolean(live));
@@ -25,32 +67,83 @@ App.initInspector = function(standalone = false) {
     }
   }
 
+  let streamAbort = null;
+  let activeBlobUrl = null;
+  let historyReqSeq = 0;
+
+  function findHeaderEnd(buf) {
+    for (let i = 0; i <= buf.length - 4; i++) {
+      if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) return i;
+    }
+    return -1;
+  }
+
   function startStream() {
     if (!liveImg || !isActive) return;
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
     if (liveCheckTimer) { clearInterval(liveCheckTimer); liveCheckTimer = null; }
+    if (streamAbort) { try { streamAbort.abort(); } catch (e) {} streamAbort = null; }
+    const ctrl = new AbortController();
+    streamAbort = ctrl;
     const base = (App.sync && App.sync.serverBase) || "";
-    liveImg.onload = () => setStreamState(true);
-    liveImg.onerror = () => {
-      setStreamState(false);
-      if (isActive) {
+    const bid = String(App.inspectorBoardId || "1");
+    const url = `${base}/api/camera/stream?board=${encodeURIComponent(bid)}&t=${Date.now()}`;
+
+    (async () => {
+      try {
+        const res = await fetch(url, { cache: "no-store", signal: ctrl.signal });
+        if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+        const reader = res.body.getReader();
+        let buf = new Uint8Array(0);
+        const decoder = new TextDecoder("ascii");
+        while (!ctrl.signal.aborted && isActive) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value && value.length) {
+            const next = new Uint8Array(buf.length + value.length);
+            next.set(buf);
+            next.set(value, buf.length);
+            buf = next;
+          }
+          while (true) {
+            const hdrEnd = findHeaderEnd(buf);
+            if (hdrEnd === -1) break;
+            const hdrText = decoder.decode(buf.subarray(0, hdrEnd));
+            const m = /Content-Length:\s*(\d+)/i.exec(hdrText);
+            if (!m) {
+              buf = buf.subarray(hdrEnd + 4);
+              continue;
+            }
+            const len = parseInt(m[1], 10);
+            const bodyStart = hdrEnd + 4;
+            if (buf.length < bodyStart + len) break;
+            const jpegBytes = buf.subarray(bodyStart, bodyStart + len);
+            buf = buf.subarray(bodyStart + len);
+            const blobUrl = URL.createObjectURL(new Blob([jpegBytes], { type: "image/jpeg" }));
+            const prevUrl = activeBlobUrl;
+            activeBlobUrl = blobUrl;
+            liveImg.src = blobUrl;
+            setStreamState(true);
+            if (prevUrl) URL.revokeObjectURL(prevUrl);
+          }
+        }
+      } catch (e) {}
+      if (!ctrl.signal.aborted && isActive) {
+        setStreamState(false);
         retryTimer = setTimeout(startStream, 2000);
       }
-    };
-    liveImg.src = `${base}/api/camera/stream?t=${Date.now()}`;
-    liveCheckTimer = setInterval(() => {
-      if (!isActive) return;
-      if (liveImg.naturalWidth > 0) setStreamState(true);
-    }, 500);
+    })();
   }
 
   function stopStream() {
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
     if (liveCheckTimer) { clearInterval(liveCheckTimer); liveCheckTimer = null; }
+    if (streamAbort) { try { streamAbort.abort(); } catch (e) {} streamAbort = null; }
+    if (activeBlobUrl) { URL.revokeObjectURL(activeBlobUrl); activeBlobUrl = null; }
     if (liveImg) {
       liveImg.onload = null;
       liveImg.onerror = null;
-      liveImg.src = "";
+      liveImg.removeAttribute("src");
     }
     setStreamState(false);
   }
@@ -122,6 +215,7 @@ App.initInspector = function(standalone = false) {
 
   App.refreshInspectorHistory = async function() {
     if (!isActive) return;
+    const reqSeq = ++historyReqSeq;
     const listEl = document.getElementById("insp-saved-list");
     const countEl = document.getElementById("insp-saved-count");
     if (!listEl) return;
@@ -131,6 +225,7 @@ App.initInspector = function(standalone = false) {
       const res = await fetch(`${base}/api/dataset/recent?limit=15`, { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
+      if (reqSeq !== historyReqSeq || !isActive) return;
       const visits = Array.isArray(data.visits) ? data.visits : [];
       if (countEl) countEl.textContent = `${visits.length} visit${visits.length === 1 ? "" : "s"}`;
 
@@ -180,18 +275,32 @@ App.initInspector = function(standalone = false) {
   };
 
   async function syncStagedThumbs() {
-    const vk = (App.activeMatch && App.activeMatch.getActiveVisitKey)
-      ? App.activeMatch.getActiveVisitKey()
+    const bid = String(App.inspectorBoardId || "1");
+    const board = (!standalone && App.getBoard) ? App.getBoard(bid) : null;
+    const boardMatch = board ? board.match : null;
+    const vk = (boardMatch && boardMatch.getActiveVisitKey)
+      ? boardMatch.getActiveVisitKey()
       : (App.currentVisitKey || "");
     if (!vk) {
-      App.renderCameraThumbStrip("insp", [null, null, null], true, true);
+      App.renderCameraThumbStrip("insp", [null, null, null], true, true, bid);
+      const inspCount = document.getElementById("insp-staged-count");
+      if (inspCount) inspCount.textContent = "0/3";
       return;
     }
     const base = (App.sync && App.sync.serverBase) || "";
+    const reqBid = bid;
+    const reqVk = vk;
     try {
-      const res = await fetch(`${base}/api/camera/state?visitKey=${encodeURIComponent(vk)}`, { cache: "no-store" });
+      const res = await fetch(`${base}/api/camera/state?visitKey=${encodeURIComponent(reqVk)}&board=${encodeURIComponent(reqBid)}`, { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
+      if (String(App.inspectorBoardId || "1") !== reqBid) return;
+      const curBoard = (!standalone && App.getBoard) ? App.getBoard(reqBid) : null;
+      const curVk = (curBoard && curBoard.match && curBoard.match.getActiveVisitKey)
+        ? curBoard.match.getActiveVisitKey()
+        : (App.currentVisitKey || "");
+      if (curVk !== reqVk) return;
+      data.boardId = reqBid;
       if (App.updateCameraBadge) App.updateCameraBadge(data);
     } catch (e) {}
   }
@@ -203,8 +312,12 @@ App.initInspector = function(standalone = false) {
       mainContainer.classList.toggle("insp-standalone", isActive && standalone);
     }
     if (isActive) {
+      if (!standalone) populateBoardSelect();
       startStream();
-      if (App.activeMatch && App.activeMatch.getStatePayload) {
+      const bid = String(App.inspectorBoardId || "1");
+      if (!standalone && App.getBoardStatePayload) {
+        App.renderInspectorScore(App.getBoardStatePayload(bid));
+      } else if (App.activeMatch && App.activeMatch.getStatePayload) {
         App.renderInspectorScore(App.activeMatch.getStatePayload());
       } else {
         App.renderInspectorScore(null);
@@ -228,15 +341,35 @@ App.initInspector = function(standalone = false) {
       btnOpenTab.style.display = "none";
     } else {
       btnOpenTab.addEventListener("click", () => {
+        const bid = String(App.inspectorBoardId || "1");
         const baseUrl = window.location.href.split("?")[0].split("#")[0];
-        window.open(`${baseUrl}?screen=inspector`, "DartsCameraInspector");
+        window.open(`${baseUrl}?screen=inspector&board=${encodeURIComponent(bid)}`, `DartsCameraInspector_board_${bid}`);
       });
     }
   }
 
+  if (boardSelect) {
+    boardSelect.addEventListener("change", () => {
+      const nextBid = boardSelect.value || "1";
+      if (standalone) {
+        switchStandaloneBoard(nextBid);
+        return;
+      }
+      App.inspectorBoardId = nextBid;
+      if (App.getBoardStatePayload) {
+        App.renderInspectorScore(App.getBoardStatePayload(App.inspectorBoardId));
+      }
+      if (isActive) {
+        stopStream();
+        startStream();
+        syncStagedThumbs();
+      }
+    });
+  }
+
   if (btnResetTurn) {
     btnResetTurn.addEventListener("click", () => {
-      if (App.discardStagedDart) App.discardStagedDart(null);
+      if (App.discardStagedDart) App.discardStagedDart(null, App.inspectorBoardId || "1");
     });
   }
 
@@ -251,8 +384,11 @@ App.initInspector = function(standalone = false) {
     const viewEl = document.getElementById("view-inspector");
     if (viewEl) viewEl.style.display = "block";
 
-    const sync = new SyncHub(false);
+    const sync = new SyncHub(false, { mode: "board", boardId: App.inspectorBoardId || "1" });
     App.sync = sync;
+    sync.onBoardConfig((cfg) => {
+      if (cfg && cfg.boardCount) populateBoardSelect(cfg.boardCount);
+    });
     sync.onState((state) => {
       App.renderInspectorScore(state);
       syncStagedThumbs();
@@ -260,7 +396,7 @@ App.initInspector = function(standalone = false) {
     sync.onCamera((payload) => {
       if (App.updateCameraBadge) App.updateCameraBadge(payload);
     });
-    sync.request();
+    sync.request(App.inspectorBoardId || "1");
     App.setInspectorActive(true);
   }
 };

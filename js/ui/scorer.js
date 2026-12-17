@@ -32,18 +32,62 @@ App.renderVisitHistory = function(el, visits) {
   el.appendChild(frag);
 };
 
-App.renderScorer = function() {
-  const match = App.activeMatch;
-  if (!match) return;
-  const state = match.getStatePayload();
+App.renderScorerBoardSwitcher = function() {
+  if (typeof document === "undefined") return;
+  const boardId = App.focusedBoardId || "1";
+  const switcherEl = document.getElementById("scorer-board-switcher");
+  if (!switcherEl || !App.getBoardIds) return;
+  const ids = App.getBoardIds();
+  if (ids.length > 1) {
+    switcherEl.style.display = "flex";
+    switcherEl.innerHTML = "";
+    ids.forEach(id => {
+      const b = App.boards[id];
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isFocused = id === boardId;
+      btn.className = "btn btn-sm " + (isFocused ? "btn-gold" : "btn-secondary");
+      if (b && b.match) {
+        const st = b.match.getStatePayload();
+        const p = App.getMatchPlayers(st);
+        const tag = b.match.isFinished ? "🏆" : `${st.scores[0]}-${st.scores[1]}`;
+        btn.textContent = `B${id}: ${p[0]} vs ${p[1]} (${tag})`;
+      } else {
+        btn.textContent = `Board ${id}: Free`;
+      }
+      btn.addEventListener("click", () => App.focusBoard(id, true));
+      switcherEl.appendChild(btn);
+    });
+  } else {
+    switcherEl.style.display = "none";
+  }
+};
+
+App.renderScorer = function(opts = {}) {
+  const boardId = App.focusedBoardId || "1";
+  const board = App.getBoard ? App.getBoard(boardId) : null;
+  const match = board ? board.match : App.activeMatch;
+
+  App.renderScorerBoardSwitcher();
+
+  const grid2p = document.getElementById("scorer-scoreboard-2p");
+  const gridMulti = document.getElementById("scorer-scoreboard-multi");
+  if (!match) {
+    if (grid2p) grid2p.style.display = "none";
+    if (gridMulti) {
+      gridMulti.style.display = "none";
+      gridMulti.innerHTML = "";
+    }
+    const badge = document.getElementById("match-info-badge");
+    if (badge) badge.textContent = `Board ${boardId}: Free`;
+    return;
+  }
+  const state = App.getBoardStatePayload ? App.getBoardStatePayload(boardId) : match.getStatePayload();
   const players = App.getMatchPlayers(state);
   const legs = App.getMatchLegs(state);
   const statsList = App.getMatchPlayerStats(state);
   const checkouts = Array.isArray(state.checkouts) ? state.checkouts : [state.p1Checkout, state.p2Checkout];
   const recentVisits = Array.isArray(state.recentVisits) ? state.recentVisits : [state.p1Visits, state.p2Visits];
-
-  const grid2p = document.getElementById("scorer-scoreboard-2p");
-  const gridMulti = document.getElementById("scorer-scoreboard-multi");
 
   if (players.length === 2) {
     if (grid2p) grid2p.style.display = "";
@@ -106,9 +150,12 @@ App.renderScorer = function() {
           </div>
         `;
         box.addEventListener("click", () => {
-          if (App.activeMatch && App.activeMatch.setStartingPlayer(idx)) {
-            if (App.updateMatchInfoBadge) App.updateMatchInfoBadge(App.activeMatch);
-            App.renderScorer();
+          const bId = App.focusedBoardId || "1";
+          const bMatch = App.getBoard ? App.getBoard(bId).match : App.activeMatch;
+          if (bMatch && bMatch.setStartingPlayer(idx)) {
+            if (App.updateMatchInfoBadge) App.updateMatchInfoBadge(bMatch);
+            if (App.commitBoardUpdate) App.commitBoardUpdate(bId);
+            else App.renderScorer();
           }
         });
         const histEl = box.querySelector(".card-hist-strip");
@@ -130,7 +177,7 @@ App.renderScorer = function() {
   }
 
   if (state.isBullOffDue) {
-    App.openBullOffModal();
+    App.openBullOffModal(boardId);
   }
 
   const activeScore = state.scores[state.currentTurn];
@@ -147,9 +194,13 @@ App.renderScorer = function() {
     doublePrompt.style.display = "none";
   }
 
-  if (App.renderInspectorScore) App.renderInspectorScore(state);
-  if (App.sync) App.sync.broadcast(state);
-  if (state.isFinished) App.handleMatchFinish(state);
+  if (App.renderInspectorScore && boardId === (App.inspectorBoardId || "1")) {
+    App.renderInspectorScore(state);
+  }
+  if (!opts.skipBroadcast && App.sync) {
+    App.sync.broadcast(state, boardId);
+  }
+  if (state.isFinished) App.handleMatchFinish(state, boardId);
 };
 
 App._plotSeq = 0;
@@ -540,7 +591,7 @@ App.downloadPlotPNG = function(containerEl, matchData) {
   }).catch(() => {});
 };
 
-App.saveRecentMatchHistory = function(match) {
+App.saveRecentMatchHistory = function(match, board = null) {
   if (!match || !match.isFinished || match._savedToRecentHistory) return;
   try {
     const key = "darts_recent_matches";
@@ -548,11 +599,13 @@ App.saveRecentMatchHistory = function(match) {
     const players = App.getMatchPlayers(match);
     const legsWon = App.getMatchLegs(match);
     const playerStats = players.map((_, i) => match.getPlayerStats(i));
+    const tm = (board && board.tournamentMatch) || (!board ? App.currentTournamentMatch : null);
+    const stageName = (board && board.stageName) || (tm && tm.stageName);
     const entry = {
       id: match.id,
       matchId: match.id,
-      stage: App.currentTournamentMatch ? (App.currentTournamentMatch.stage || "tournament") : "quick",
-      stageName: App.currentTournamentMatch ? (App.currentTournamentMatch.stageName || "Tournament") : (players.length > 2 ? `${players.length}-Player Match` : "Quick Match"),
+      stage: tm ? (tm.stage || "tournament") : ((board && board.isTournamentMatch) ? "tournament" : "quick"),
+      stageName: stageName || (tm ? "Tournament" : (players.length > 2 ? `${players.length}-Player Match` : "Quick Match")),
       timestamp: Date.now(),
       players: [...players],
       player1: players[0],
@@ -574,7 +627,10 @@ App.saveRecentMatchHistory = function(match) {
   } catch (e) {}
 };
 
-App.handleMatchFinish = function(state) {
+App.handleMatchFinish = function(state, boardId = null) {
+  const bid = String(boardId || App.focusedBoardId || "1");
+  const board = App.getBoard ? App.getBoard(bid) : null;
+  const match = board ? board.match : App.activeMatch;
   const modal = document.getElementById("modal-match-finish");
   const players = App.getMatchPlayers(state);
   const legsWon = App.getMatchLegs(state);
@@ -605,7 +661,7 @@ App.handleMatchFinish = function(state) {
     playerStats: statsList,
     p1Stats: statsList[0] || {},
     p2Stats: statsList[1] || {},
-    throws: App.activeMatch ? App.activeMatch.getMatchThrows() : []
+    throws: match ? match.getMatchThrows() : []
   };
 
   const chartEl = document.getElementById("modal-match-finish-chart");
@@ -615,11 +671,32 @@ App.handleMatchFinish = function(state) {
   const btnCsv = document.getElementById("btn-finish-save-csv");
   const btnJson = document.getElementById("btn-finish-save-json");
   const btnPlot = document.getElementById("btn-finish-save-plot");
+  const btnUndo = document.getElementById("btn-finish-modal-undo");
+  const btnCloseDash = document.getElementById("btn-finish-modal-close");
+  const btnOk = document.getElementById("btn-finish-modal-ok");
+
   if (btnCsv) btnCsv.onclick = () => App.downloadMatchCSV(matchSnapshot);
   if (btnJson) btnJson.onclick = () => App.downloadMatchJSON(matchSnapshot);
   if (btnPlot) btnPlot.onclick = () => App.downloadPlotPNG(chartEl, matchSnapshot);
+  if (btnUndo) {
+    btnUndo.onclick = () => {
+      if (App.handleBoardAction) App.handleBoardAction(bid, { type: "UNDO", matchId: state.id, historyLength: state.historyLength });
+    };
+  }
+  if (btnCloseDash) {
+    btnCloseDash.style.display = App.activeTournament ? "inline-flex" : "none";
+    btnCloseDash.onclick = () => {
+      modal.style.display = "none";
+      App.showView("tourneyDash");
+    };
+  }
+  if (btnOk) {
+    btnOk.onclick = () => {
+      modal.style.display = "none";
+      if (App.confirmFinishBoard) App.confirmFinishBoard(bid);
+    };
+  }
 
-  if (App.activeMatch) App.saveRecentMatchHistory(App.activeMatch);
   modal.style.display = "flex";
 };
 
@@ -635,19 +712,23 @@ App.openCamLightbox = function(srcUri) {
   }
 };
 
-App.discardStagedDart = function(dartIndex) {
+App.discardStagedDart = function(dartIndex, boardId = null) {
   const base = (App.sync && App.sync.serverBase) || "";
-  const vk = (App.activeMatch && App.activeMatch.getActiveVisitKey)
-    ? App.activeMatch.getActiveVisitKey()
-    : (App.currentVisitKey || App.lastCameraVisitKey || "");
+  const bid = String(boardId || App.focusedBoardId || "1");
+  const board = App.getBoard ? App.getBoard(bid) : null;
+  const match = board ? board.match : App.activeMatch;
+  const vk = (match && match.getActiveVisitKey)
+    ? match.getActiveVisitKey()
+    : ((board && board.camera && board.camera.visitKey) || App.currentVisitKey || "");
+  if (!vk) return;
   fetch(`${base}/api/camera/reset`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(dartIndex ? { visitKey: vk, dartIndex } : { visitKey: vk })
+    body: JSON.stringify(dartIndex ? { visitKey: vk, dartIndex, boardId: bid } : { visitKey: vk, boardId: bid })
   }).catch(() => {});
 };
 
-App.renderCameraThumbStrip = function(prefix, thumbs, allowDelete, alwaysShow = false) {
+App.renderCameraThumbStrip = function(prefix, thumbs, allowDelete, alwaysShow = false, boardId = null) {
   const strip = document.getElementById(`${prefix}-camera-strip`);
   if (!strip) return;
   const list = Array.isArray(thumbs) ? thumbs : [null, null, null];
@@ -668,7 +749,7 @@ App.renderCameraThumbStrip = function(prefix, thumbs, allowDelete, alwaysShow = 
         if (slot) slot.classList.add("has-img");
         if (del && allowDelete) {
           del.style.display = "block";
-          del.onclick = (e) => { e.stopPropagation(); App.discardStagedDart(i); };
+          del.onclick = (e) => { e.stopPropagation(); App.discardStagedDart(i, boardId); };
         }
       } else {
         img.src = "";
@@ -683,30 +764,48 @@ App.renderCameraThumbStrip = function(prefix, thumbs, allowDelete, alwaysShow = 
 
 App.updateCameraBadge = function(data) {
   if (data && data.visitEndedEarly) return;
-  const expectedVk = (App.activeMatch && App.activeMatch.getActiveVisitKey)
-    ? App.activeMatch.getActiveVisitKey()
+  const bid = String((data && data.boardId) || App.focusedBoardId || "1");
+  const board = (App.boards && App.getBoard) ? App.getBoard(bid) : null;
+  const boardMatch = board ? board.match : App.activeMatch;
+  const expectedVk = (boardMatch && boardMatch.getActiveVisitKey)
+    ? boardMatch.getActiveVisitKey()
     : (App.currentVisitKey || "");
   if (expectedVk && data && data.visitKey && !data.committed && !data.reset) {
     if (data.visitKey !== expectedVk) return;
   }
-  if (data && data.visitKey) App.lastCameraVisitKey = data.visitKey;
-  const badge = document.getElementById("scorer-camera-badge");
-  const remBadge = document.getElementById("rem-camera-badge");
   const count = (data && typeof data.capturedDarts === "number") ? data.capturedDarts : 0;
   const thumbs = (data && Array.isArray(data.thumbs)) ? data.thumbs : [null, null, null];
-  App.lastCameraCapturedDarts = count;
-  const text = `📷 Cam: ${count}/3`;
-  [badge, remBadge].filter(Boolean).forEach(el => {
-    el.textContent = text;
-    el.style.color = count > 0 ? "var(--accent-gold)" : "";
-    el.style.borderColor = count > 0 ? "var(--accent-gold)" : "";
-  });
-  App.renderCameraThumbStrip("scorer", thumbs, true);
-  App.renderCameraThumbStrip("rem", thumbs, true);
-  App.renderCameraThumbStrip("sp", thumbs, false);
-  App.renderCameraThumbStrip("insp", thumbs, true, true);
-  const inspCount = document.getElementById("insp-staged-count");
-  if (inspCount) inspCount.textContent = `${count}/3`;
+  if (board) {
+    board.camera = {
+      capturedDarts: count,
+      thumbs: [...thumbs],
+      visitKey: (data && data.visitKey) || expectedVk || ""
+    };
+  }
+  if (bid === (App.focusedBoardId || "1")) {
+    App.lastCameraCapturedDarts = count;
+    const badge = document.getElementById("scorer-camera-badge");
+    if (badge) {
+      badge.textContent = `📷 Cam: ${count}/3`;
+      badge.style.color = count > 0 ? "var(--accent-gold)" : "";
+      badge.style.borderColor = count > 0 ? "var(--accent-gold)" : "";
+    }
+    App.renderCameraThumbStrip("scorer", thumbs, true, false, bid);
+  }
+  const remBadge = document.getElementById("rem-camera-badge");
+  if (remBadge) {
+    remBadge.textContent = `📷 Cam: ${count}/3`;
+    remBadge.style.color = count > 0 ? "var(--accent-gold)" : "";
+    remBadge.style.borderColor = count > 0 ? "var(--accent-gold)" : "";
+  }
+  App.renderCameraThumbStrip("rem", thumbs, true, false, bid);
+  App.renderCameraThumbStrip("sp", thumbs, false, false, bid);
+
+  if (bid === (App.inspectorBoardId || "1")) {
+    App.renderCameraThumbStrip("insp", thumbs, true, true, bid);
+    const inspCount = document.getElementById("insp-staged-count");
+    if (inspCount) inspCount.textContent = `${count}/3`;
+  }
   if (data && (data.committed || data.undone) && App.refreshInspectorHistory) {
     App.refreshInspectorHistory();
   }
@@ -732,47 +831,34 @@ App.recordActiveTournamentMatch = function() {
 
 App.initScorerUI = function() {
   function exitMatch(recordIfUnrecorded) {
-    if (recordIfUnrecorded) {
-      App.recordActiveTournamentMatch();
-    }
-    if (App.sync) App.sync.broadcast({ active: false });
-    const wasTournament = Boolean(App.currentTournamentMatch && App.activeTournament);
-    App.currentTournamentMatch = null;
-    const badge = document.getElementById("tournament-context-badge");
-    if (badge) badge.style.display = "none";
-    App.activeMatch = null;
-    if (App.renderInspectorScore) App.renderInspectorScore(null);
-    if (wasTournament) {
-      App.showView("tourneyDash");
-    } else {
-      App.showView("home");
+    if (App.exitBoardMatch) {
+      App.exitBoardMatch(App.focusedBoardId || "1", recordIfUnrecorded);
     }
   }
   App.exitMatch = exitMatch;
 
-  document.getElementById("btn-finish-modal-ok").addEventListener("click", () => {
-    document.getElementById("modal-match-finish").style.display = "none";
-    exitMatch(true);
-  });
-
   document.getElementById("btn-open-second-screen").addEventListener("click", () => {
+    const bid = App.focusedBoardId || "1";
     const baseUrl = window.location.href.split("?")[0].split("#")[0];
-    const secondScreenUrl = baseUrl + "?screen=display";
-    const win = window.open(secondScreenUrl, "DartsScoreboard", "width=1280,height=720");
+    const secondScreenUrl = `${baseUrl}?screen=display&board=${encodeURIComponent(bid)}`;
+    const win = window.open(secondScreenUrl, `DartsScoreboard_board_${bid}`, "width=1280,height=720");
     if (win) {
       win.focus();
       setTimeout(() => {
-        if (App.activeMatch && App.sync) App.sync.broadcast(App.activeMatch.getStatePayload());
+        if (App.broadcastBoardState) App.broadcastBoardState(bid);
       }, 500);
     }
   });
 
   document.getElementById("btn-exit-match").addEventListener("click", () => {
-    if (App.activeMatch && App.activeMatch.isFinished) {
+    const bid = App.focusedBoardId || "1";
+    const board = App.getBoard ? App.getBoard(bid) : null;
+    const match = (board && board.match) || App.activeMatch;
+    if (match && match.isFinished) {
       exitMatch(true);
       return;
     }
-    if (confirm("Exit current match?")) {
+    if (confirm(`Exit match on Board ${bid}?`)) {
       exitMatch(false);
     }
   });
@@ -781,10 +867,12 @@ App.initScorerUI = function() {
 
 const PENDING_COMMITS_KEY = "darts_pending_dataset_commits";
 let isFlushingCommits = false;
+let datasetOpChain = Promise.resolve();
 
 function getPendingCommits() {
   try {
-    return JSON.parse(localStorage.getItem(PENDING_COMMITS_KEY) || "[]");
+    const parsed = JSON.parse(localStorage.getItem(PENDING_COMMITS_KEY) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
   } catch (e) {
     return [];
   }
@@ -796,7 +884,7 @@ function savePendingCommits(queue) {
   } catch (e) {}
 }
 
-async function flushPendingCommits() {
+async function _flushPendingCommitsNow() {
   if (isFlushingCommits) return;
   if (!getPendingCommits().length) return;
 
@@ -831,14 +919,21 @@ async function flushPendingCommits() {
   }
 }
 
+function flushPendingCommits() {
+  datasetOpChain = datasetOpChain.then(() => _flushPendingCommitsNow()).catch(() => {});
+  return datasetOpChain;
+}
+
 if (typeof window !== "undefined") {
   window.addEventListener("online", () => flushPendingCommits());
   setTimeout(flushPendingCommits, 1000);
 }
 
-App.commitVisitToDataset = function(visitRecord, match) {
+App.commitVisitToDataset = function(visitRecord, match, boardId = null) {
   if (!visitRecord || !match) return;
+  const bid = String(boardId || App.focusedBoardId || "1");
   const payload = {
+    boardId: bid,
     visitKey: visitRecord.visitKey,
     matchId: match.id,
     legIndex: visitRecord.legIndex || match.currentLegIndex,
@@ -854,7 +949,12 @@ App.commitVisitToDataset = function(visitRecord, match) {
     matchWon: Boolean(visitRecord.matchWon),
     dartBreakdown: visitRecord.dartBreakdown || null
   };
-  App.lastCameraCapturedDarts = 0;
+  if (App.boards && App.boards[bid] && App.boards[bid].camera) {
+    App.boards[bid].camera.capturedDarts = 0;
+    App.boards[bid].camera.thumbs = [null, null, null];
+    App.boards[bid].camera.visitKey = match ? match.getActiveVisitKey() : "";
+  }
+  if (bid === (App.focusedBoardId || "1")) App.lastCameraCapturedDarts = 0;
 
   const queue = getPendingCommits();
   if (!queue.some(q => q.visitKey === payload.visitKey)) {
@@ -864,45 +964,46 @@ App.commitVisitToDataset = function(visitRecord, match) {
   flushPendingCommits();
 };
 
-App.undoVisitFromDataset = function(visitKey) {
+App.undoVisitFromDataset = function(visitKey, boardId = null) {
   if (!visitKey) return;
+  const bid = String(boardId || App.focusedBoardId || "1");
   const queue = getPendingCommits().filter(q => q.visitKey !== visitKey);
   savePendingCommits(queue);
   const base = (App.sync && App.sync.serverBase) || "";
-  fetch(`${base}/api/dataset/undo_visit`, {
+  datasetOpChain = datasetOpChain.then(() => fetch(`${base}/api/dataset/undo_visit`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ visitKey })
-  }).catch(() => {});
+    body: JSON.stringify({ visitKey, boardId: bid })
+  })).catch(() => {});
 };
 
   document.getElementById("btn-undo-turn").addEventListener("click", () => {
-    if (App.activeMatch && App.activeMatch.undo()) {
-      if (App.activeMatch.lastUndoneVisitKey) {
-        App.undoVisitFromDataset(App.activeMatch.lastUndoneVisitKey);
-      }
-      const modalFinish = document.getElementById("modal-match-finish");
-      if (modalFinish) modalFinish.style.display = "none";
-      const modalBo = document.getElementById("modal-bull-off");
-      if (modalBo) modalBo.style.display = "none";
-      if (App.resetKeypad) App.resetKeypad();
-      App.renderScorer();
-    }
+    const bid = App.focusedBoardId || "1";
+    const board = App.getBoard ? App.getBoard(bid) : null;
+    const match = board ? board.match : App.activeMatch;
+    if (!match) return;
+    App.handleBoardAction(bid, { type: "UNDO", matchId: match.id, historyLength: match.history.length });
   });
 
   const p1Box = document.getElementById("scorer-p1-box");
   const p2Box = document.getElementById("scorer-p2-box");
   if (p1Box && p2Box) {
     p1Box.addEventListener("click", () => {
-      if (App.activeMatch && App.activeMatch.setStartingPlayer(0)) {
-        if (App.updateMatchInfoBadge) App.updateMatchInfoBadge(App.activeMatch);
-        App.renderScorer();
+      const bid = App.focusedBoardId || "1";
+      const match = App.getBoard ? App.getBoard(bid).match : App.activeMatch;
+      if (match && match.setStartingPlayer(0)) {
+        if (App.updateMatchInfoBadge) App.updateMatchInfoBadge(match);
+        if (App.commitBoardUpdate) App.commitBoardUpdate(bid);
+        else App.renderScorer();
       }
     });
     p2Box.addEventListener("click", () => {
-      if (App.activeMatch && App.activeMatch.setStartingPlayer(1)) {
-        if (App.updateMatchInfoBadge) App.updateMatchInfoBadge(App.activeMatch);
-        App.renderScorer();
+      const bid = App.focusedBoardId || "1";
+      const match = App.getBoard ? App.getBoard(bid).match : App.activeMatch;
+      if (match && match.setStartingPlayer(1)) {
+        if (App.updateMatchInfoBadge) App.updateMatchInfoBadge(match);
+        if (App.commitBoardUpdate) App.commitBoardUpdate(bid);
+        else App.renderScorer();
       }
     });
   }
@@ -911,74 +1012,124 @@ App.undoVisitFromDataset = function(visitKey) {
   if (App.sync) {
     App.sync.onCamera(App.updateCameraBadge);
     App.sync.onAction((action) => {
-      if (!action || !App.activeMatch) return;
-      if (action.type === "VISIT") {
-        if (App.activeMatch.getStatePayload().isBullOffDue) return;
-        if (action.dartBreakdown && action.dartBreakdown.length > 0) {
-          App.activeMatch.recordVisit({
-            score: action.score,
-            dartsCount: action.dartsCount,
-            doubleAttempts: action.doubleAttempts,
-            dartBreakdown: action.dartBreakdown,
-            bust: action.bust
-          });
-          const lastVisit = App.activeMatch.history.length > 0 ? App.activeMatch.history[App.activeMatch.history.length - 1].visit : null;
-          if (lastVisit && App.commitVisitToDataset) App.commitVisitToDataset(lastVisit, App.activeMatch);
-          if (App.resetKeypad) App.resetKeypad();
-          App.renderScorer();
-        } else {
-          const enteredVal = typeof action.enteredScore === "number" ? action.enteredScore : (action.score || 0);
-          App.activeMatch.recordVisit({
-            score: enteredVal,
-            dartsCount: action.dartsCount || 3,
-            doubleAttempts: action.doubleAttempts || 0,
-            bust: Boolean(action.bust)
-          });
-          const lastVisit = App.activeMatch.history.length > 0 ? App.activeMatch.history[App.activeMatch.history.length - 1].visit : null;
-          if (lastVisit && App.commitVisitToDataset) App.commitVisitToDataset(lastVisit, App.activeMatch);
-          const numInput = document.getElementById("input-numeric-score");
-          if (numInput) numInput.value = "";
-          App.renderScorer();
-        }
-      } else if (action.type === "UNDO") {
-        if (App.activeMatch && App.activeMatch.undo()) {
-          if (App.activeMatch.lastUndoneVisitKey && App.undoVisitFromDataset) {
-            App.undoVisitFromDataset(App.activeMatch.lastUndoneVisitKey);
-          }
-          const modalFinish = document.getElementById("modal-match-finish");
-          if (modalFinish) modalFinish.style.display = "none";
-          const modalBo = document.getElementById("modal-bull-off");
-          if (modalBo) modalBo.style.display = "none";
-          if (App.resetKeypad) App.resetKeypad();
-          App.renderScorer();
-        }
-      } else if (action.type === "SET_STARTER") {
-        if (App.activeMatch.setStartingPlayer(action.playerIndex)) {
-          if (App.updateMatchInfoBadge) App.updateMatchInfoBadge(App.activeMatch);
-          App.renderScorer();
-        }
-      } else if (action.type === "BULL_OFF_THROW") {
-        const pIdx = typeof action.playerIndex === "number"
-          ? action.playerIndex
-          : (action.player === "p2" ? 1 : 0);
-        if (App.setBullOffThrow) App.setBullOffThrow(pIdx, action.val);
-      } else if (action.type === "BULL_OFF_RESOLVE") {
-        App.resolveBullOffWinner(action.winnerIndex, action.decideEntireMatch);
-      } else if (action.type === "FINISH_OK") {
-        const btnOk = document.getElementById("btn-finish-modal-ok");
-        if (btnOk) btnOk.click();
-      }
+      if (!action) return;
+      const bid = String(action.boardId || App.focusedBoardId || "1");
+      App.handleBoardAction(bid, action);
     });
   }
 
   const btnClearCam = document.getElementById("scorer-btn-clear-cam");
   if (btnClearCam) {
-    btnClearCam.addEventListener("click", () => App.discardStagedDart(null));
+    btnClearCam.addEventListener("click", () => App.discardStagedDart(null, App.focusedBoardId || "1"));
   }
 
   // --- Connect Phone Modal ---
   const btnConnectPhone = document.getElementById("btn-open-connect-phone");
   if (btnConnectPhone && App.openConnectPhoneModal) {
-    btnConnectPhone.addEventListener("click", App.openConnectPhoneModal);
+    btnConnectPhone.addEventListener("click", () => App.openConnectPhoneModal(App.focusedBoardId || "1", "remote"));
   }
+};
+
+App.handleBoardAction = function(boardId, action) {
+  if (!action) return false;
+  const bid = String(boardId || action.boardId || App.focusedBoardId || "1");
+  const board = App.getBoard ? App.getBoard(bid) : null;
+  const match = board ? board.match : App.activeMatch;
+  if (!match) return false;
+
+  if (action.matchId && action.matchId !== match.id) return false;
+  const isFocused = (bid === (App.focusedBoardId || "1"));
+  const scorerEl = typeof document !== "undefined" ? document.getElementById("view-scorer") : null;
+  const scorerVisible = Boolean(scorerEl && scorerEl.style.display !== "none");
+
+  if (action.type === "VISIT") {
+    if (typeof action.historyLength === "number" && action.historyLength !== match.history.length) return false;
+    if (match.isBullOffDue && match.isBullOffDue()) return false;
+    if (match.isFinished) return false;
+
+    if (App._pendingDoubleContext && App._pendingDoubleContext.boardId === bid && typeof App.closeDoubleAttemptsModal === "function") {
+      App.closeDoubleAttemptsModal();
+    }
+
+    if (action.dartBreakdown && action.dartBreakdown.length > 0) {
+      match.recordVisit({
+        score: action.score,
+        dartsCount: action.dartsCount,
+        doubleAttempts: action.doubleAttempts,
+        dartBreakdown: action.dartBreakdown,
+        bust: action.bust
+      });
+    } else {
+      const enteredVal = typeof action.enteredScore === "number" ? action.enteredScore : (action.score || 0);
+      match.recordVisit({
+        score: enteredVal,
+        dartsCount: action.dartsCount || 3,
+        doubleAttempts: action.doubleAttempts || 0,
+        bust: Boolean(action.bust)
+      });
+    }
+    const lastVisit = match.history.length > 0 ? match.history[match.history.length - 1].visit : null;
+    if (lastVisit && App.commitVisitToDataset) App.commitVisitToDataset(lastVisit, match, bid);
+
+    if (isFocused && scorerVisible) {
+      if (App.resetKeypad) App.resetKeypad();
+      const numInput = document.getElementById("input-numeric-score");
+      if (numInput) numInput.value = "";
+    }
+    if (App.commitBoardUpdate) App.commitBoardUpdate(bid);
+    return true;
+  }
+
+  if (action.type === "UNDO") {
+    if (typeof action.historyLength === "number" && action.historyLength !== match.history.length) return false;
+    if (!match.undo()) return false;
+    if (board) board.bullOffThrows = [];
+    if (match.lastUndoneVisitKey && App.undoVisitFromDataset) {
+      App.undoVisitFromDataset(match.lastUndoneVisitKey, bid);
+    }
+    if (App._pendingDoubleContext && App._pendingDoubleContext.boardId === bid && typeof App.closeDoubleAttemptsModal === "function") {
+      App.closeDoubleAttemptsModal();
+    }
+    if (isFocused && scorerVisible) {
+      const modalFinish = document.getElementById("modal-match-finish");
+      if (modalFinish) modalFinish.style.display = "none";
+      const modalBo = document.getElementById("modal-bull-off");
+      if (modalBo) modalBo.style.display = "none";
+      if (App.resetKeypad) App.resetKeypad();
+    }
+    if (App.commitBoardUpdate) App.commitBoardUpdate(bid);
+    return true;
+  }
+
+  if (action.type === "SET_STARTER") {
+    if (typeof action.historyLength === "number" && action.historyLength !== match.history.length) return false;
+    if (!match.setStartingPlayer(action.playerIndex)) return false;
+    if (isFocused && App.updateMatchInfoBadge) App.updateMatchInfoBadge(match);
+    if (App.commitBoardUpdate) App.commitBoardUpdate(bid);
+    return true;
+  }
+
+  if (action.type === "BULL_OFF_THROW") {
+    if (!match.isBullOffDue || !match.isBullOffDue()) return false;
+    if (typeof action.legIndex === "number" && action.legIndex !== match.currentLegIndex) return false;
+    const pIdx = typeof action.playerIndex === "number"
+      ? action.playerIndex
+      : (action.player === "p2" ? 1 : 0);
+    if (App.setBullOffThrow) App.setBullOffThrow(pIdx, action.val, bid);
+    return true;
+  }
+
+  if (action.type === "BULL_OFF_RESOLVE") {
+    if (!match.isBullOffDue || !match.isBullOffDue()) return false;
+    if (typeof action.legIndex === "number" && action.legIndex !== match.currentLegIndex) return false;
+    if (App.resolveBullOffWinner) App.resolveBullOffWinner(action.winnerIndex, action.decideEntireMatch, bid);
+    return true;
+  }
+
+  if (action.type === "FINISH_OK") {
+    if (!match.isFinished) return false;
+    if (App.confirmFinishBoard) App.confirmFinishBoard(bid);
+    return true;
+  }
+  return false;
 };

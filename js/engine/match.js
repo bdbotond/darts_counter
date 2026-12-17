@@ -1,6 +1,6 @@
 class DartsMatch {
       constructor(config = {}) {
-        this.id = config.id || `match_${Date.now()}`;
+        this.id = config.id || `match_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         const rawPlayers = Array.isArray(config.players) && config.players.length >= 2
           ? config.players
           : [config.player1 || "Player 1", config.player2 || "Player 2"];
@@ -436,7 +436,7 @@ class DartsMatch {
 
             if ((v.doubleHit || (!v.bust && v.scoreLeft === 0)) && sc > highestCheckout) highestCheckout = sc;
           });
-          if (leg.winner === pIdx && legDarts > 0 && (bestLegDarts === 0 || legDarts < bestLegDarts)) {
+          if (leg.winner === pIdx && leg.decidedBy !== "bull_off" && legDarts > 0 && (bestLegDarts === 0 || legDarts < bestLegDarts)) {
             bestLegDarts = legDarts;
           }
         });
@@ -574,6 +574,97 @@ class DartsMatch {
           p1Visits: recentVisits[0] || [],
           p2Visits: recentVisits[1] || []
         };
+      }
+
+      toJSON() {
+        const cloneLeg = (leg) => leg ? ({
+          legIndex: leg.legIndex,
+          starter: leg.starter,
+          scores: [...(leg.scores || [])],
+          visits: (leg.visits || []).map(list => (list || []).map(v => ({
+            ...v,
+            dartBreakdown: Array.isArray(v.dartBreakdown) ? v.dartBreakdown.map(d => ({ ...d })) : null
+          }))),
+          winner: leg.winner !== undefined ? leg.winner : null,
+          decidedBy: leg.decidedBy || null
+        }) : null;
+
+        return {
+          id: this.id,
+          players: [...this.players],
+          startingScore: this.startingScore,
+          legsToWin: this.legsToWin,
+          doubleOut: this.doubleOut,
+          trackDoubles: this.trackDoubles,
+          bullOffAfterRounds: this.bullOffAfterRounds,
+          startingPlayer: this.startingPlayer,
+          legsWon: [...this.legsWon],
+          currentLegIndex: this.currentLegIndex,
+          currentTurn: this.currentTurn,
+          currentLeg: cloneLeg(this.currentLeg),
+          legs: (this.legs || []).map(cloneLeg),
+          history: (this.history || []).map(h => ({
+            ...h,
+            prevLegs: Array.isArray(h.prevLegs) ? [...h.prevLegs] : undefined,
+            visit: h.visit ? {
+              ...h.visit,
+              dartBreakdown: Array.isArray(h.visit.dartBreakdown) ? h.visit.dartBreakdown.map(d => ({ ...d })) : null
+            } : undefined
+          })),
+          isFinished: Boolean(this.isFinished),
+          winner: this.winner || null,
+          lastUndoneVisitKey: this.lastUndoneVisitKey || null,
+          _recordedToTournament: Boolean(this._recordedToTournament),
+          _savedToRecentHistory: Boolean(this._savedToRecentHistory)
+        };
+      }
+
+      static fromJSON(data) {
+        if (!data || typeof data !== "object") return null;
+        if (!Array.isArray(data.players) || data.players.length < 2) return null;
+        const m = new DartsMatch({
+          id: data.id,
+          players: data.players,
+          startingScore: data.startingScore || 501,
+          legsToWin: data.legsToWin || 3,
+          doubleOut: data.doubleOut !== false,
+          trackDoubles: data.trackDoubles !== false,
+          bullOffAfterRounds: data.bullOffAfterRounds || 0,
+          startingPlayer: data.startingPlayer || 0
+        });
+        const n = m.players.length;
+        const cloneLeg = (leg) => ({
+          legIndex: leg.legIndex || 1,
+          starter: typeof leg.starter === "number" ? leg.starter : 0,
+          scores: Array.isArray(leg.scores) && leg.scores.length === n ? [...leg.scores] : new Array(n).fill(m.startingScore),
+          visits: Array.isArray(leg.visits) && leg.visits.length === n
+            ? leg.visits.map(list => Array.isArray(list) ? list.map(v => ({
+                ...v,
+                dartBreakdown: Array.isArray(v.dartBreakdown) ? v.dartBreakdown.map(d => ({ ...d })) : null
+              })) : [])
+            : Array.from({ length: n }, () => []),
+          winner: leg.winner !== undefined ? leg.winner : null,
+          decidedBy: leg.decidedBy || null
+        });
+        m.legsWon = Array.isArray(data.legsWon) && data.legsWon.length === n ? [...data.legsWon] : new Array(n).fill(0);
+        m.currentLegIndex = data.currentLegIndex || 1;
+        m.currentTurn = typeof data.currentTurn === "number" ? data.currentTurn : m.startingPlayer;
+        m.currentLeg = data.currentLeg ? cloneLeg(data.currentLeg) : m.currentLeg;
+        m.legs = Array.isArray(data.legs) ? data.legs.map(cloneLeg) : [];
+        m.history = Array.isArray(data.history) ? data.history.map(h => ({
+          ...h,
+          prevLegs: Array.isArray(h.prevLegs) ? [...h.prevLegs] : undefined,
+          visit: h.visit ? {
+            ...h.visit,
+            dartBreakdown: Array.isArray(h.visit.dartBreakdown) ? h.visit.dartBreakdown.map(d => ({ ...d })) : null
+          } : undefined
+        })) : [];
+        m.isFinished = Boolean(data.isFinished);
+        m.winner = data.winner || null;
+        m.lastUndoneVisitKey = data.lastUndoneVisitKey || null;
+        m._recordedToTournament = Boolean(data._recordedToTournament);
+        m._savedToRecentHistory = Boolean(data._savedToRecentHistory);
+        return m;
       }
     }
 

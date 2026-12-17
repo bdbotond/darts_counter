@@ -6,11 +6,78 @@ App.initSpectator = function() {
   const spScreen = document.getElementById("spectator-screen");
   spScreen.style.display = "flex";
 
-  const sync = new SyncHub(false);
+  const initialBoardId = App.getUrlBoardId ? App.getUrlBoardId() : null;
+  const sync = new SyncHub(false, { mode: "board", boardId: initialBoardId });
   App.sync = sync;
   const waiting = document.getElementById("waiting-screen");
   const board = document.getElementById("spectator-scoreboard-main");
   const multiBoard = document.getElementById("spectator-scoreboard-multi");
+  const boardBadge = document.getElementById("sp-board-badge");
+  const finishBanner = document.getElementById("sp-finish-banner");
+
+  let lastSeenVisitKey = null;
+  let lastSeenMatchId = null;
+  let lastSeenHistoryLength = 0;
+  let initialized = false;
+  let cachedServerBase = "";
+  let cachedServerInfo = null;
+
+  const loadSpectatorQr = (base, data, bid) => {
+    const urls = (data && data.urls) || [];
+    if (urls.length > 0) {
+      const targetUrl = App.buildDeviceUrl ? App.buildDeviceUrl(urls[0], "remote", bid) : urls[0];
+      const qrBox = document.getElementById("sp-waiting-qr-box");
+      const qrImg = document.getElementById("sp-waiting-qr-img");
+      const hint = document.getElementById("sp-waiting-url-hint");
+      if (qrBox && qrImg) {
+        qrImg.src = `${base}/api/qr?data=${encodeURIComponent(targetUrl)}`;
+        qrBox.style.display = "block";
+      }
+      if (hint) {
+        hint.textContent = `📱 Scan or visit: ${targetUrl}`;
+      }
+    }
+  };
+
+  let bustTimers = [];
+
+  const clearBustAnimations = () => {
+    bustTimers.forEach(t => clearTimeout(t));
+    bustTimers = [];
+    document.querySelectorAll(".bust-anim-stage").forEach(el => el.remove());
+    ["sp-p1-box", "sp-p2-box"].forEach(id => {
+      const boxEl = document.getElementById(id);
+      if (boxEl) boxEl.classList.remove("bust-box-shake");
+    });
+    if (multiBoard) {
+      multiBoard.querySelectorAll(".bust-box-shake").forEach(el => el.classList.remove("bust-box-shake"));
+    }
+  };
+
+  const boardClient = App.initBoardClient(sync, {
+    screen: "display",
+    badgeEls: [document.getElementById("sp-btn-switch-board")],
+    showOverviewLink: true,
+    onBoardChange: (bid) => {
+      clearBustAnimations();
+      const bullBanner = document.getElementById("sp-bulloff-banner");
+      if (bullBanner) bullBanner.style.display = "none";
+      lastSeenVisitKey = null;
+      lastSeenMatchId = null;
+      lastSeenHistoryLength = 0;
+      initialized = false;
+      waiting.style.display = "flex";
+      board.style.display = "none";
+      if (multiBoard) {
+        multiBoard.style.display = "none";
+        multiBoard.dataset.renderKey = "";
+      }
+      if (App.updateCameraBadge) App.updateCameraBadge({ boardId: bid, capturedDarts: 0, thumbs: [null, null, null] });
+      if (finishBanner) finishBanner.style.display = "none";
+      if (boardBadge) boardBadge.textContent = `Board ${bid}`;
+      if (cachedServerInfo) loadSpectatorQr(cachedServerBase, cachedServerInfo, bid);
+    }
+  });
 
   const animToggleBtn = document.getElementById("btn-toggle-bust-anim");
   let bustAnimEnabled = localStorage.getItem("darts_bust_anim_enabled") !== "false";
@@ -76,25 +143,30 @@ App.initSpectator = function() {
     stage.appendChild(banner);
     box.appendChild(stage);
 
-    setTimeout(() => {
+    bustTimers.push(setTimeout(() => {
       box.classList.add("bust-box-shake");
-      setTimeout(() => box.classList.remove("bust-box-shake"), 450);
-    }, 340);
+      bustTimers.push(setTimeout(() => box.classList.remove("bust-box-shake"), 450));
+    }, 340));
 
-    setTimeout(() => {
+    bustTimers.push(setTimeout(() => {
       if (stage && stage.parentNode) stage.remove();
-    }, 2500);
+    }, 2500));
   };
   App.triggerBustAnimation = triggerBustAnimation;
 
-  let lastSeenVisitKey = null;
-  let initialized = false;
-
   sync.onState((state) => {
     const bullBanner = document.getElementById("sp-bulloff-banner");
+    const curBid = boardClient ? boardClient.getBoardId() : "1";
+    if (boardBadge) {
+      boardBadge.textContent = (state && state.stageName)
+        ? `Board ${curBid} • ${state.stageName}`
+        : `Board ${curBid}`;
+      boardBadge.style.display = "inline-flex";
+    }
     if (!state || !state.id || state.active === false) {
+      clearBustAnimations();
       App.currentVisitKey = "";
-      if (App.updateCameraBadge) App.updateCameraBadge(null);
+      if (App.updateCameraBadge) App.updateCameraBadge({ boardId: curBid, capturedDarts: 0, thumbs: [null, null, null] });
       waiting.style.display = "flex";
       board.style.display = "none";
       if (multiBoard) {
@@ -102,12 +174,32 @@ App.initSpectator = function() {
         multiBoard.dataset.renderKey = "";
       }
       if (bullBanner) bullBanner.style.display = "none";
+      if (finishBanner) finishBanner.style.display = "none";
       lastSeenVisitKey = null;
+      lastSeenMatchId = null;
+      lastSeenHistoryLength = 0;
       initialized = false;
       return;
     }
+    if (lastSeenMatchId && lastSeenMatchId !== state.id) {
+      clearBustAnimations();
+      if (bullBanner) bullBanner.style.display = "none";
+      initialized = false;
+      lastSeenVisitKey = null;
+      lastSeenHistoryLength = 0;
+    }
+    lastSeenMatchId = state.id;
     App.currentVisitKey = state.activeVisitKey || `${state.id}_L${state.currentLegIndex || 1}_V${state.currentVisitNumber || 1}`;
     waiting.style.display = "none";
+
+    if (finishBanner) {
+      if (state.isFinished) {
+        finishBanner.textContent = `🏆 MATCH FINISHED — Winner: ${state.winner} (${App.formatMatchScoreSummary(state)})`;
+        finishBanner.style.display = "inline-flex";
+      } else {
+        finishBanner.style.display = "none";
+      }
+    }
 
     const players = App.getMatchPlayers(state);
     const legs = App.getMatchLegs(state);
@@ -203,14 +295,19 @@ App.initSpectator = function() {
     }
 
     const currentVisitKey = state.lastVisit ? (state.lastVisit.id || `${state.id}_${state.historyLength || 0}`) : null;
+    const curHistLen = state.historyLength || 0;
     if (!initialized) {
       initialized = true;
       lastSeenVisitKey = currentVisitKey;
-    } else if (currentVisitKey && currentVisitKey !== lastSeenVisitKey) {
-      lastSeenVisitKey = currentVisitKey;
-      if (state.lastVisit && state.lastVisit.bust) {
-        triggerBustAnimation(state.lastVisit.playerIndex);
+      lastSeenHistoryLength = curHistLen;
+    } else {
+      if (currentVisitKey && currentVisitKey !== lastSeenVisitKey && curHistLen > lastSeenHistoryLength) {
+        if (state.lastVisit && state.lastVisit.bust) {
+          triggerBustAnimation(state.lastVisit.playerIndex);
+        }
       }
+      lastSeenVisitKey = currentVisitKey;
+      lastSeenHistoryLength = curHistLen;
     }
 
     if (bullBanner) {
@@ -236,29 +333,13 @@ App.initSpectator = function() {
   sync.onCamera((payload) => {
     if (App.updateCameraBadge) App.updateCameraBadge(payload);
   });
-  sync.request();
-
-  // Load phone connect QR onto spectator waiting screen
-  const loadSpectatorQr = (base, data) => {
-    const urls = data.urls || [];
-    if (urls.length > 0) {
-      const qrBox = document.getElementById("sp-waiting-qr-box");
-      const qrImg = document.getElementById("sp-waiting-qr-img");
-      const hint = document.getElementById("sp-waiting-url-hint");
-      if (qrBox && qrImg) {
-        qrImg.src = `${base}/api/qr?data=${encodeURIComponent(urls[0])}`;
-        qrBox.style.display = "block";
-      }
-      if (hint) {
-        hint.textContent = `📱 Scan or visit: ${urls[0]}`;
-      }
-    }
-  };
 
   if (window.SyncHub && typeof window.SyncHub.discoverServer === "function") {
     window.SyncHub.discoverServer().then(base => {
       if (base !== null && window.SyncHub._serverInfo) {
-        loadSpectatorQr(base, window.SyncHub._serverInfo);
+        cachedServerBase = base;
+        cachedServerInfo = window.SyncHub._serverInfo;
+        loadSpectatorQr(base, window.SyncHub._serverInfo, boardClient ? boardClient.getBoardId() : "1");
       }
     }).catch(() => {});
   }
